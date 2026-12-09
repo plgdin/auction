@@ -1365,6 +1365,8 @@ export function AdminPage() {
                             <strong>{account.name}</strong>
                             <span>
                               {account.kind}
+                              {account.referralMode === "seller" ? " · seller referrals" : ""}
+                              {account.commissionBasis === "platform_fee" ? " · % of platform fee" : ""}
                               {account.userId ? " · site member" : ""}
                               {account.email ? ` · ${account.email}` : ""}
                             </span>
@@ -1454,7 +1456,11 @@ export function AdminPage() {
                         <div className="table-product">
                           <div>
                             <strong>{account?.name ?? "Partner"}</strong>
-                            <span>{(entry.rate * 100).toFixed(1)}% of {formatMoney(entry.subtotal)}</span>
+                            <span>
+                              {entry.platformCommission != null
+                                ? `${(entry.rate * 100).toFixed(1)}% of ${formatMoney(entry.platformCommission)} fee (${formatMoney(entry.subtotal)} sale)`
+                                : `${(entry.rate * 100).toFixed(1)}% of ${formatMoney(entry.subtotal)}`}
+                            </span>
                           </div>
                         </div>
                         <span>{order?.number ?? entry.orderId.slice(0, 8)}</span>

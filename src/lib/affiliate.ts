@@ -9,6 +9,18 @@ const REF_STORAGE_KEY = "lelam-affiliate-ref";
 const CLICK_SESSION_KEY = "lelam-affiliate-clicked";
 
 export const AFFILIATE_WINDOW_DAYS = 30;
+export const EXCLUSIVE_AFFILIATE_CODE = "varshinisprabhu";
+
+/** Checks whether a user is allowed to access the exclusive affiliate dashboard. */
+export function isExclusiveAffiliateUser(
+  user: Pick<User, "email" | "name"> | null | undefined,
+  account?: Pick<AffiliateAccount, "code"> | null,
+): boolean {
+  if (account?.code?.toLowerCase() === EXCLUSIVE_AFFILIATE_CODE) return true;
+  if (!user?.email) return false;
+  const localPart = user.email.trim().toLowerCase().split("@")[0];
+  return localPart === EXCLUSIVE_AFFILIATE_CODE;
+}
 
 export function normaliseCode(raw: string | null | undefined): string | null {
   const code = (raw || "").trim().toLowerCase();
@@ -116,7 +128,16 @@ export function accountForUser(
   user: User,
   affiliates: AffiliateAccount[] | undefined,
 ): AffiliateAccount | null {
-  return (affiliates ?? []).find((account) => account.userId === user.id) ?? null;
+  const byUser = (affiliates ?? []).find((account) => account.userId === user.id);
+  if (byUser) return byUser;
+  if (isExclusiveAffiliateUser(user)) {
+    return (
+      (affiliates ?? []).find(
+        (account) => account.code.toLowerCase() === EXCLUSIVE_AFFILIATE_CODE,
+      ) ?? null
+    );
+  }
+  return null;
 }
 
 /** Shape used for display before the store has persisted a personal account. */
@@ -128,7 +149,7 @@ export function previewAccount(
     id: `aff-${user.id}`,
     userId: user.id,
     name: user.name,
-    code: codeForUser(user.id),
+    code: isExclusiveAffiliateUser(user) ? EXCLUSIVE_AFFILIATE_CODE : codeForUser(user.id),
     kind: "creator",
     email: user.email,
     commissionRate: (settings.affiliateCommissionPct || 1) / 100,
@@ -140,8 +161,10 @@ export function previewAccount(
 export type AffiliateSummary = {
   code: string;
   link: string;
+  homeLink: string;
   clicks: number;
   signups: number;
+  listedItems: number;
   orders: number;
   pending: number;
   available: number;
@@ -152,6 +175,7 @@ export function summariseAffiliate(
   account: AffiliateAccount,
   db: {
     users: User[];
+    products?: { sellerId: string; status: string }[];
     affiliateClicks?: { affiliateId: string }[];
     affiliateCommissions?: AffiliateCommission[];
   },
@@ -159,12 +183,21 @@ export function summariseAffiliate(
   const commissions = (db.affiliateCommissions ?? []).filter(
     (entry) => entry.affiliateId === account.id && entry.status !== "void",
   );
+  const referredIds = new Set(
+    db.users.filter((candidate) => candidate.referredBy === account.id).map((u) => u.id),
+  );
+  const localListedItems = (db.products ?? []).filter(
+    (p) => referredIds.has(p.sellerId) && p.status !== "removed" && p.status !== "rejected",
+  ).length;
+  const isSellerMode = account.referralMode === "seller";
 
   return {
     code: account.code,
-    link: affiliateUrl(account.code),
+    link: affiliateUrl(account.code, isSellerMode ? "/register" : "/"),
+    homeLink: affiliateUrl(account.code, "/"),
     clicks: account.totalClicks ?? (db.affiliateClicks ?? []).filter((click) => click.affiliateId === account.id).length,
-    signups: account.totalSignups ?? db.users.filter((candidate) => candidate.referredBy === account.id).length,
+    signups: account.totalSignups ?? referredIds.size,
+    listedItems: account.listedItemsCount ?? localListedItems,
     orders: account.totalOrders ?? commissions.length,
     pending: commissions
       .filter((entry) => entry.status === "pending")

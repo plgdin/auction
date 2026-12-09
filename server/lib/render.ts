@@ -27,6 +27,7 @@ const PASSTHROUGH_ROUTES = new Set([
   "/sell/new",
   "/seller",
   "/account",
+  "/affiliate",
   "/admin",
   "/terms",
   "/privacy",

@@ -294,24 +294,70 @@ function affiliateAccount(next: Database, id: string | undefined) {
 }
 
 function creditAffiliate(next: Database, order: Order): void {
-  const buyer = next.users.find((item) => item.id === order.buyerId);
-  const account = affiliateAccount(next, buyer?.referredBy);
-  if (!account || account.status !== "active") return;
-
   const existing = next.affiliateCommissions ?? [];
   if (existing.some((entry) => entry.orderId === order.id)) return;
 
-  const amount = Math.floor(order.subtotal * account.commissionRate);
+  const seller = next.users.find((item) => item.id === order.sellerId);
+  const sellerAccount = affiliateAccount(next, seller?.referredBy);
+  if (
+    sellerAccount &&
+    sellerAccount.status === "active" &&
+    seller?.id !== order.buyerId &&
+    (sellerAccount.referralMode === "seller" || sellerAccount.referralMode === "both")
+  ) {
+    const platformFee = sellerCommission(order.subtotal, seller?.sellerTier);
+    const amount =
+      sellerAccount.commissionBasis === "platform_fee"
+        ? Math.floor(platformFee * sellerAccount.commissionRate)
+        : Math.floor(order.subtotal * sellerAccount.commissionRate);
+    if (amount <= 0) return;
+
+    next.affiliateCommissions = [
+      ...existing,
+      {
+        id: uid("ac"),
+        affiliateId: sellerAccount.id,
+        orderId: order.id,
+        orderNumber: order.number,
+        buyerId: order.buyerId,
+        sellerId: order.sellerId,
+        subtotal: order.subtotal,
+        platformCommission: platformFee,
+        rate: sellerAccount.commissionRate,
+        amount,
+        referralType: "seller",
+        status: "pending",
+        returnWindowDays: next.settings.returnWindowDays,
+        createdAt: nowIso(),
+      },
+    ];
+    return;
+  }
+
+  const buyer = next.users.find((item) => item.id === order.buyerId);
+  const buyerAccount = affiliateAccount(next, buyer?.referredBy);
+  if (
+    !buyerAccount ||
+    buyerAccount.status !== "active" ||
+    buyerAccount.referralMode === "seller" ||
+    buyer?.id === order.sellerId
+  ) {
+    return;
+  }
+
+  const amount = Math.floor(order.subtotal * buyerAccount.commissionRate);
   if (amount <= 0) return;
 
   const commission: AffiliateCommission = {
     id: uid("ac"),
-    affiliateId: account.id,
+    affiliateId: buyerAccount.id,
     orderId: order.id,
+    orderNumber: order.number,
     buyerId: order.buyerId,
     subtotal: order.subtotal,
-    rate: account.commissionRate,
+    rate: buyerAccount.commissionRate,
     amount,
+    referralType: "buyer",
     status: "pending",
     returnWindowDays: next.settings.returnWindowDays,
     createdAt: nowIso(),
@@ -1045,21 +1091,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           kind: raw.kind,
           email: raw.contact_email ?? undefined,
           commissionRate: Number(raw.commission_pct) / 100,
+          referralMode: raw.referral_mode ?? "buyer",
+          commissionBasis: raw.commission_basis ?? "subtotal",
           status: raw.status,
           createdAt: raw.created_at,
           totalClicks: Number(raw.total_clicks ?? dashboard.clicks30d ?? 0),
           totalSignups: Number(raw.total_signups ?? 0),
           totalOrders: Number(raw.total_orders ?? 0),
+          listedItemsCount:
+            dashboard.listedItemsCount !== undefined ? Number(dashboard.listedItemsCount) : undefined,
         };
         next.affiliates = [account, ...(next.affiliates ?? []).filter((item) => item.id !== account.id)];
-        const commissions = (dashboard.recent ?? []).map((item: any) => ({
+        const rawList = dashboard.recent ?? dashboard.commissions ?? [];
+        const commissions = rawList.map((item: any) => ({
           id: item.id,
           affiliateId: raw.id,
           orderId: item.order_id,
+          orderNumber: item.order_number || undefined,
           buyerId: localUser?.id ?? authUser.id,
+          sellerId: item.referred_user_id ? localId(item.referred_user_id) : undefined,
           subtotal: item.order_subtotal_paise,
+          platformCommission:
+            item.platform_commission_paise != null ? Number(item.platform_commission_paise) : undefined,
           rate: Number(item.commission_pct) / 100,
           amount: item.amount_paise,
+          referralType: item.referral_type ?? undefined,
           status: item.status,
           returnWindowDays: item.return_window_days,
           eligibleAt: item.eligible_at ?? undefined,
@@ -1082,6 +1138,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             kind: raw.kind,
             email: raw.contact_email ?? undefined,
             commissionRate: Number(raw.commission_pct) / 100,
+            referralMode: raw.referral_mode ?? "buyer",
+            commissionBasis: raw.commission_basis ?? "subtotal",
             status: raw.status,
             createdAt: raw.created_at,
             totalClicks: Number(raw.clicks ?? 0),
@@ -1092,10 +1150,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             id: raw.id,
             affiliateId: raw.affiliate_id,
             orderId: raw.order_id,
+            orderNumber: raw.order_number || undefined,
             buyerId: localId(raw.referred_user_id),
             subtotal: raw.order_subtotal_paise,
+            platformCommission:
+              raw.platform_commission_paise != null ? Number(raw.platform_commission_paise) : undefined,
             rate: Number(raw.commission_pct) / 100,
             amount: raw.amount_paise,
+            referralType: raw.referral_type ?? undefined,
             status: raw.status,
             returnWindowDays: raw.return_window_days,
             eligibleAt: raw.eligible_at ?? undefined,
@@ -1244,10 +1306,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (input: { name: string; email: string; password: string; asSeller?: boolean }): Promise<ActionResult> => {
       if (input.password.length < 8) return { ok: false, error: "Use at least 8 characters for your password." };
+      const referralCode = getStoredRef();
       const { data, error } = await supabase.auth.signUp({
         email: input.email.trim().toLowerCase(),
         password: input.password,
-        options: { data: { full_name: input.name.trim() } },
+        options: {
+          data: {
+            full_name: input.name.trim(),
+            ...(referralCode ? { referral_code: referralCode } : {}),
+          },
+        },
       });
       if (error) return { ok: false, error: error.message };
       if (!data.session) return { ok: false, error: "Check your email to confirm your account, then sign in." };

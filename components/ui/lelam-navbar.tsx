@@ -8,6 +8,7 @@ import {
   Heart,
   Home,
   LayoutDashboard,
+  Link2,
   LogOut,
   Search,
   Shield,
@@ -18,6 +19,7 @@ import {
 import { BookmarkNav, type BookmarkNavItem } from "@/components/ui/bookmark-nav";
 import { BottomNavBar } from "@/components/ui/bottom-nav-bar";
 import { navigate } from "@/src/components/Link";
+import { accountForUser, isExclusiveAffiliateUser } from "@/src/lib/affiliate";
 import { useRoute } from "@/src/lib/router";
 import { useStore } from "@/src/lib/store";
 
@@ -38,7 +40,7 @@ export function LelamNavbar({
   onOpenSaved,
   onOpenCart,
 }: LelamNavbarProps) {
-  const { user, logout } = useStore();
+  const { db, user, logout } = useStore();
   const route = useRoute();
   const [accountOpen, setAccountOpen] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
@@ -241,6 +243,18 @@ export function LelamNavbar({
                     >
                       <Store size={16} /> Seller dashboard
                     </button>
+                    {isExclusiveAffiliateUser(user, accountForUser(user, db.affiliates)) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setAccountOpen(false);
+                          navigate("/affiliate");
+                        }}
+                      >
+                        <Link2 size={16} /> Affiliate dashboard
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

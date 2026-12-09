@@ -29,6 +29,7 @@ const SellPage = lazy(() => import("./pages/Sell").then((module) => ({ default: 
 const SellFormPage = lazy(() => import("./pages/SellForm").then((module) => ({ default: module.SellFormPage })));
 const SellerDashboardPage = lazy(() => import("./pages/SellerDashboard").then((module) => ({ default: module.SellerDashboardPage })));
 const AccountPage = lazy(() => import("./pages/Account").then((module) => ({ default: module.AccountPage })));
+const AffiliateDashboardPage = lazy(() => import("./pages/AffiliateDashboard").then((module) => ({ default: module.AffiliateDashboardPage })));
 const AdminPage = lazy(() => import("./pages/Admin").then((module) => ({ default: module.AdminPage })));
 const OrderDetailPage = lazy(() => import("./pages/OrderDetail").then((module) => ({ default: module.OrderDetailPage })));
 const PoliciesPage = lazy(() => import("./pages/Policies").then((module) => ({ default: module.PoliciesPage })));
@@ -594,6 +595,7 @@ function AppRoutes() {
       <RouterRoute path="/sell/new" element={<SellFormPage />} />
       <RouterRoute path="/seller" element={<SellerDashboardPage />} />
       <RouterRoute path="/account" element={<AccountPage />} />
+      <RouterRoute path="/affiliate" element={<AffiliateDashboardPage />} />
       <RouterRoute path="/admin" element={<AdminPage />} />
       <RouterRoute path="/order-confirmed/:orderId" element={<OrderConfirmationPage />} />
       <RouterRoute path="/order-success/:orderId" element={<OrderConfirmationPage />} />

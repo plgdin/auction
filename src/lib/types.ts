@@ -37,14 +37,17 @@ export interface AffiliateAccount {
   code: string;
   kind: "creator" | "college" | "partner";
   email?: string;
-  /** 0.01 = 1% of the item subtotal. Set per link by an admin. */
+  /** 0.01 = 1% (of subtotal or of platform_fee depending on commissionBasis). */
   commissionRate: number;
+  referralMode?: "buyer" | "seller" | "both";
+  commissionBasis?: "subtotal" | "platform_fee";
   status: "pending" | "active" | "rejected" | "paused" | "banned";
   createdAt: string;
   applicationNote?: string;
   totalClicks?: number;
   totalSignups?: number;
   totalOrders?: number;
+  listedItemsCount?: number;
 }
 
 export interface AffiliateClick {
@@ -59,10 +62,14 @@ export interface AffiliateCommission {
   id: string;
   affiliateId: string;
   orderId: string;
+  orderNumber?: string;
   buyerId: string;
+  sellerId?: string;
   subtotal: number;
+  platformCommission?: number;
   rate: number;
   amount: number;
+  referralType?: "buyer" | "seller";
   status: "pending" | "approved" | "paid" | "void";
   returnWindowDays: number;
   /** Delivery time + return window. Unlocks the earning when it passes. */
