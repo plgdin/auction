@@ -110,11 +110,12 @@ async function seedAuctionRow(id: string): Promise<PublicAuctionRow | null> {
 }
 
 const allowSeedFallback = process.env.NODE_ENV !== "production";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function getPublicProduct(id: string): Promise<PublicProductRow | null> {
   if (!id) return null;
   const supabase = getClient();
-  if (supabase) {
+  if (supabase && UUID_RE.test(id)) {
     try {
       const { data, error } = await supabase
         .from("public_products")
@@ -139,7 +140,7 @@ export async function getPublicProduct(id: string): Promise<PublicProductRow | n
 export async function getPublicAuction(id: string): Promise<PublicAuctionRow | null> {
   if (!id) return null;
   const supabase = getClient();
-  if (supabase) {
+  if (supabase && UUID_RE.test(id)) {
     try {
       const { data, error } = await supabase
         .from("auctions")
