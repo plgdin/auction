@@ -635,7 +635,7 @@ export function SellPage() {
   return (
     <main className="page-shell sell-page">
       <div className="section-wrap">
-        <PageHeader eyebrow={editing ? "EDIT LISTING" : "SELL ON LELAM"} title={editing ? <>Tidy up the <em>details.</em></> : <>Put it back <em>in circulation.</em></>} description={editing ? "Update the details below." : "Sell any item — clothes, electronics, furniture, collectibles, toys and more. We handle shipping and delivery."} action={editing ? (<button type="button" className="text-link remove-link" onClick={() => { if (!window.confirm("Remove this listing from the rail?")) return; const result = removeListing(editing.id); if (result.ok) { toast("Listing removed."); navigate("/seller?tab=listings"); } else toast(result.error, "error"); }}>Remove listing</button>) : undefined} />
+        <PageHeader eyebrow={editing ? "EDIT LISTING" : "SELL ON LELAM"} title={editing ? <>Tidy up the <em>details.</em></> : <>Put it back <em>in circulation.</em></>} description={editing ? "Update the details below." : "Sell any item — clothes, electronics, furniture, collectibles, toys and more. We handle shipping and delivery."} action={editing ? (<button type="button" className="text-link remove-link" onClick={async () => { if (!window.confirm("Remove this listing from the rail?")) return; const result = await removeListing(editing.id); if (result.ok) { toast("Listing removed."); navigate("/seller?tab=listings"); } else toast(result.error, "error"); }}>Remove listing</button>) : undefined} />
         {promo}
         {formSection}
         {emptyState}

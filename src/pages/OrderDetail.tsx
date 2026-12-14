@@ -567,8 +567,8 @@ export function OrderDetailPage() {
                   <button
                     type="button"
                     className="text-link"
-                    onClick={() => {
-                      const result = reportProduct(
+                    onClick={async () => {
+                      const result = await reportProduct(
                         order.items[0].productId,
                         "Item not as described",
                         `Auction order ${order.number}: the item did not match the listing.`,
