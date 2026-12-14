@@ -1,39 +1,82 @@
-import type { Offer, SellerTier } from "./types";
+import type { Offer, PlatformSettings, SellerTier } from "./types";
 
 /**
- * Seller-side money logic.
- * Flat 10% seller commission on sale price (GST inclusive).
+ * Seller-side and buyer-fee money logic.
+ * Standard commission comes from platform settings (default 10%), verified sellers 5% (GST inclusive).
  * Buyer platform fee: ₹10 (1000 paise) + 18% GST (180 paise) charged at checkout.
  */
 
-export const SELLER_COMMISSION_PERCENT = 10;
 export const SELLER_COMMISSION_PERCENT_NORMAL = 10;
 export const SELLER_COMMISSION_PERCENT_VERIFIED = 5;
 export const BUYER_PLATFORM_FEE_PAISE = 1_000;
 export const PLATFORM_FEE_GST_PERCENT = 18;
 
+export interface FeeSplit {
+  commissionPct: number;
+  sellerCommissionPaise: number;
+  sellerPayoutPaise: number;
+  buyerPlatformFeePaise: number;
+  buyerPlatformFeeGstPaise: number;
+  buyerPlatformFeeTotalPaise: number;
+}
+
+export function sellerCommissionPercent(
+  tier?: SellerTier,
+  settings?: Pick<PlatformSettings, "platformCommissionPct"> | number,
+): number {
+  const basePct =
+    typeof settings === "number"
+      ? settings
+      : settings?.platformCommissionPct ?? SELLER_COMMISSION_PERCENT_NORMAL;
+  return tier === "verified" ? Math.min(basePct, SELLER_COMMISSION_PERCENT_VERIFIED) : basePct;
+}
+
+/** Single source of truth for commission, seller payout, and buyer platform fee split. */
+export function calculateFeeSplit(
+  amountPaise: number,
+  options?: {
+    settings?: Pick<PlatformSettings, "platformCommissionPct"> | number;
+    sellerTier?: SellerTier;
+    buyerPlatformFeePaise?: number;
+    gstPct?: number;
+  },
+): FeeSplit {
+  const subtotal = Math.max(0, Math.round(amountPaise));
+  const commissionPct = sellerCommissionPercent(options?.sellerTier, options?.settings);
+  const sellerCommissionPaise = Math.round(subtotal * (commissionPct / 100));
+  const sellerPayoutPaise = Math.max(0, subtotal - sellerCommissionPaise);
+  const buyerPlatformFeePaise = Math.max(0, options?.buyerPlatformFeePaise ?? BUYER_PLATFORM_FEE_PAISE);
+  const gstPct = options?.gstPct ?? PLATFORM_FEE_GST_PERCENT;
+  const buyerPlatformFeeGstPaise = Math.round(buyerPlatformFeePaise * (gstPct / 100));
+  return {
+    commissionPct,
+    sellerCommissionPaise,
+    sellerPayoutPaise,
+    buyerPlatformFeePaise,
+    buyerPlatformFeeGstPaise,
+    buyerPlatformFeeTotalPaise: buyerPlatformFeePaise + buyerPlatformFeeGstPaise,
+  };
+}
+
 /** GST charged on the buyer platform fee, rounded to nearest paise. */
 export function platformFeeGst(platformFeePaise: number): number {
-  return Math.round(Math.max(0, platformFeePaise) * (PLATFORM_FEE_GST_PERCENT / 100));
+  return calculateFeeSplit(0, { buyerPlatformFeePaise: platformFeePaise }).buyerPlatformFeeGstPaise;
 }
 
-/** Total buyer platform fee including 18% GST. */
-export function buyerPlatformFeeTotal(platformFeePaise: number): number {
-  return Math.max(0, platformFeePaise) + platformFeeGst(platformFeePaise);
+export function sellerCommission(
+  amount: number,
+  tier?: SellerTier,
+  settings?: Pick<PlatformSettings, "platformCommissionPct"> | number,
+): number {
+  return calculateFeeSplit(amount, { sellerTier: tier, settings }).sellerCommissionPaise;
 }
 
-export function sellerCommissionPercent(tier?: SellerTier): number {
-  return tier === "verified"
-    ? SELLER_COMMISSION_PERCENT_VERIFIED
-    : SELLER_COMMISSION_PERCENT_NORMAL;
-}
-
-export function sellerCommission(amount: number, tier?: SellerTier): number {
-  return Math.round(Math.max(0, amount) * (sellerCommissionPercent(tier) / 100));
-}
-
-export function sellerNetPayout(amount: number, tier?: SellerTier): number {
-  return Math.max(0, amount - sellerCommission(amount, tier));
+export function sellerNetPayout(
+  amount: number,
+  tier?: SellerTier,
+  settings?: Pick<PlatformSettings, "platformCommissionPct"> | number,
+): number {
+  return calculateFeeSplit(amount, { sellerTier: tier, settings }).sellerPayoutPaise;
 }
 
 export function timeLeftLabel(iso: string, now = Date.now()): string {
@@ -54,14 +97,6 @@ export function offerShareOfAsking(offer: Pick<Offer, "amount">, askingPrice: nu
 /** Settlement sellerPayout already stores the amount after seller commission. */
 export function netPayout(sellerPayout: number): number {
   return Math.max(0, sellerPayout);
-}
-
-/** Tiered minimum increment in paise for the current bid level. */
-export function auctionIncrement(amountPaise: number): number {
-  if (amountPaise < 100000) return 5000;
-  if (amountPaise < 500000) return 10000;
-  if (amountPaise < 2000000) return 25000;
-  return 50000;
 }
 
 /** Starting price for a scheduled auction: max(₹199, round to ₹50 of asking × pct). */

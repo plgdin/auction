@@ -77,6 +77,7 @@ export function SellerDashboardPage() {
   const [shipmentDraft, setShipmentDraft] = useState<Record<string, string>>({});
   const [auctionProduct, setAuctionProduct] = useState("");
   const [auctionStart, setAuctionStart] = useState("");
+  const [auctionBusyId, setAuctionBusyId] = useState("");
 
   useEffect(() => {
     setTab(route.query.get("tab") || "overview");
@@ -987,7 +988,7 @@ export function SellerDashboardPage() {
               <h3>Schedule an auction</h3>
               <p>
                 Pick one of your active listings and a start time. Bidding opens at{" "}
-                {db.settings.auctionStartPct}% of the asking price. A {sellerCommissionPercent(user?.sellerTier)}% commission applies to the
+                {db.settings.auctionStartPct}% of the asking price. A {sellerCommissionPercent(user?.sellerTier, db.settings)}% commission applies to the
                 full winning bid.
               </p>
               <div className="auction-schedule-form">
@@ -1015,12 +1016,14 @@ export function SellerDashboardPage() {
                 <button
                   type="button"
                   className="button button-olive"
-                  disabled={!auctionProduct || !auctionStart}
-                  onClick={() => {
-                    const result = scheduleAuction(
+                  disabled={!auctionProduct || !auctionStart || auctionBusyId === "schedule"}
+                  onClick={async () => {
+                    setAuctionBusyId("schedule");
+                    const result = await scheduleAuction(
                       auctionProduct,
                       new Date(auctionStart).toISOString(),
                     );
+                    setAuctionBusyId("");
                     if (result.ok) {
                       toast("Auction scheduled.", "success");
                       setAuctionProduct("");
@@ -1030,7 +1033,7 @@ export function SellerDashboardPage() {
                     }
                   }}
                 >
-                  Schedule <Gavel size={15} />
+                  {auctionBusyId === "schedule" ? "Scheduling…" : "Schedule"} <Gavel size={15} />
                 </button>
               </div>
             </section>
@@ -1038,7 +1041,9 @@ export function SellerDashboardPage() {
             {myAuctions.length ? (
               <div className="seller-auction-list">
                 {myAuctions.map((auction) => {
-                  const product = db.products.find((item) => item.id === auction.productId);
+                  const product = db.products.find(
+                    (item) => item.id === auction.productId || item.serverId === auction.productId,
+                  );
                   if (!product) return null;
                   return (
                     <article key={auction.id} className="seller-auction">
@@ -1055,7 +1060,7 @@ export function SellerDashboardPage() {
                           )}
                           {auction.status === "live" && (
                             <span className="auction-state">
-                              Highest bid wins. A {sellerCommissionPercent(user?.sellerTier)}% commission applies to the full winning bid.
+                              Highest bid wins. A {sellerCommissionPercent(user?.sellerTier, db.settings)}% commission applies to the full winning bid.
                             </span>
                           )}
                           {auction.status === "completed" && (
@@ -1078,9 +1083,13 @@ export function SellerDashboardPage() {
                           <button
                             type="button"
                             className="text-link"
-                            onClick={() => {
-                              startAuctionNow(auction.id);
-                              toast("Auction started.", "success");
+                            disabled={auctionBusyId === auction.id}
+                            onClick={async () => {
+                              setAuctionBusyId(auction.id);
+                              const result = await startAuctionNow(auction.id);
+                              setAuctionBusyId("");
+                              if (result.ok) toast("Auction started.", "success");
+                              else toast(result.error, "error");
                             }}
                           >
                             Start now
@@ -1090,9 +1099,13 @@ export function SellerDashboardPage() {
                           <button
                             type="button"
                             className="text-link"
-                            onClick={() => {
-                              endAuctionNow(auction.id);
-                              toast("Auction ended and settled.", "success");
+                            disabled={auctionBusyId === auction.id}
+                            onClick={async () => {
+                              setAuctionBusyId(auction.id);
+                              const result = await endAuctionNow(auction.id);
+                              setAuctionBusyId("");
+                              if (result.ok) toast("Auction ended and settled.", "success");
+                              else toast(result.error, "error");
                             }}
                           >
                             End now
@@ -1102,10 +1115,14 @@ export function SellerDashboardPage() {
                           <button
                             type="button"
                             className="text-link danger"
-                            onClick={() => {
+                            disabled={auctionBusyId === auction.id}
+                            onClick={async () => {
                               if (!window.confirm("Cancel this auction?")) return;
-                              cancelAuction(auction.id, "Cancelled by seller.");
-                              toast("Auction cancelled.");
+                              setAuctionBusyId(auction.id);
+                              const result = await cancelAuction(auction.id, "Cancelled by seller.");
+                              setAuctionBusyId("");
+                              if (result.ok) toast("Auction cancelled.");
+                              else toast(result.error, "error");
                             }}
                           >
                             Cancel

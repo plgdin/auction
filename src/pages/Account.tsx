@@ -18,7 +18,7 @@ import { AddressForm } from "../components/AddressForm";
 import { AffiliateDashboardView } from "../components/AffiliateDashboardView";
 import { EmptyState, Field, StatusPill, Tabs } from "../components/Ui";
 import { ShopCard } from "../components/ShopCard";
-import { accountForUser, isExclusiveAffiliateUser } from "../lib/affiliate";
+import { accountForUser, hasAffiliateAccess } from "../lib/affiliate";
 import { formatDate, formatDateTime, formatMoney, timeAgo } from "../lib/format";
 import { sellerCommissionPercent } from "../lib/sellerMath";
 import { useRoute } from "../lib/router";
@@ -116,7 +116,7 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
   const pendingSalesCount = mySales.filter((o) => ["paid", "processing", "awaiting_pickup"].includes(o.status)).length;
 
   const affiliateAccount = accountForUser(user, db.affiliates);
-  const showAffiliateTab = isExclusiveAffiliateUser(user, affiliateAccount);
+  const showAffiliateTab = hasAffiliateAccess(affiliateAccount);
   const activeTab = tab === "affiliate" && !showAffiliateTab ? "orders" : tab;
 
   const submitReview = () => {
@@ -181,7 +181,7 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
           <div className="stat-card">
             <span><Wallet size={15} /> Paid Out</span>
             <strong>{formatMoney(lifetimeEarnings)}</strong>
-            <em>{sellerCommissionPercent(user?.sellerTier)}% seller commission, inclusive of GST</em>
+            <em>{sellerCommissionPercent(user?.sellerTier, db.settings)}% seller commission, inclusive of GST</em>
           </div>
         </div>
 
@@ -559,7 +559,7 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
             <div className="account-section-head">
               <h2>Earnings & Payouts</h2>
               <span>
-                  Your sales earnings after a {sellerCommissionPercent(user?.sellerTier)}% seller commission, inclusive of GST.
+                  Your sales earnings after a {sellerCommissionPercent(user?.sellerTier, db.settings)}% seller commission, inclusive of GST.
               </span>
             </div>
             <EarningsTab />

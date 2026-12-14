@@ -34,26 +34,25 @@ export async function payWithRazorpay(
   input: PaymentInput,
   prefill?: { name?: string; email?: string; contact?: string },
 ): Promise<PaymentResult> {
-  let created: any = null;
-
-  try {
-    const { data, error } = await supabase.functions.invoke("razorpay-create-order", {
-      body: input,
-    });
-    if (!error && data?.keyId && Number.isSafeInteger(data.amountPaise)) {
-      created = data;
-    }
-  } catch {
-    // Edge function not deployed on cloud - fall back to standard client checkout
+  const { data: created, error: createError } = await supabase.functions.invoke(
+    "razorpay-create-order",
+    { body: input },
+  );
+  if (
+    createError ||
+    !created?.keyId ||
+    !created?.razorpayOrderId ||
+    !Number.isSafeInteger(created?.amountPaise) ||
+    created.amountPaise <= 0
+  ) {
+    throw new Error(
+      createError?.message || created?.error || "Could not initialize secure payment order.",
+    );
   }
 
-  const keyId =
-    created?.keyId ||
-    import.meta.env.VITE_RAZORPAY_KEY_ID ||
-    "rzp_test_U1YX4201kWQzeo";
-
-  const amountPaise = created?.amountPaise || input.amountPaise || 10000;
-  const orderNumber = created?.orderNumber || input.orderNumber || "LELAM";
+  const keyId: string = created.keyId;
+  const amountPaise: number = created.amountPaise;
+  const orderNumber: string = created.orderNumber || input.orderNumber || "LELAM";
 
   await loadRazorpay();
 
@@ -104,13 +103,22 @@ export async function payWithRazorpay(
       },
       handler: async (response: Record<string, string>) => {
         try {
-          await supabase.functions.invoke("razorpay-verify-payment", {
-            body: { ...input, ...response },
-          });
-        } catch {
-          // If verify edge function is not deployed, client proceeds with payment ID
+          const { data: verifyData, error: verifyError } = await supabase.functions.invoke(
+            "razorpay-verify-payment",
+            { body: { ...input, ...response } },
+          );
+          if (verifyError || !verifyData?.ok) {
+            reject(
+              new Error(
+                verifyError?.message || verifyData?.error || "Payment verification failed.",
+              ),
+            );
+            return;
+          }
+          resolve(response as PaymentResult);
+        } catch (err: any) {
+          reject(new Error(err?.message || "Could not verify payment with server."));
         }
-        resolve(response as PaymentResult);
       },
       modal: {
         ondismiss: () => {
@@ -119,9 +127,7 @@ export async function payWithRazorpay(
       },
     };
 
-    if (created?.razorpayOrderId) {
-      options.order_id = created.razorpayOrderId;
-    }
+    options.order_id = created.razorpayOrderId;
 
     const checkout = new RazorpayConstructor(options);
     checkout.on("payment.failed", (event: any) => {

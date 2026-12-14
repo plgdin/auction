@@ -109,6 +109,8 @@ async function seedAuctionRow(id: string): Promise<PublicAuctionRow | null> {
   }
 }
 
+const allowSeedFallback = process.env.NODE_ENV !== "production";
+
 export async function getPublicProduct(id: string): Promise<PublicProductRow | null> {
   if (!id) return null;
   const supabase = getClient();
@@ -122,12 +124,16 @@ export async function getPublicProduct(id: string): Promise<PublicProductRow | n
         .eq("id", id)
         .maybeSingle()
         .abortSignal(timeoutSignal());
-      if (!error && data) return data as unknown as PublicProductRow;
-    } catch {
-      // Invalid/non-UUID ids and offline databases fall through to seed data.
+      if (error) {
+        console.warn("[api/lib/data] getPublicProduct error:", error.message);
+      } else if (data) {
+        return data as unknown as PublicProductRow;
+      }
+    } catch (error) {
+      console.warn("[api/lib/data] getPublicProduct failed:", error);
     }
   }
-  return seedProductRow(id);
+  return allowSeedFallback ? seedProductRow(id) : null;
 }
 
 export async function getPublicAuction(id: string): Promise<PublicAuctionRow | null> {
@@ -141,12 +147,16 @@ export async function getPublicAuction(id: string): Promise<PublicAuctionRow | n
         .eq("id", id)
         .maybeSingle()
         .abortSignal(timeoutSignal());
-      if (!error && data) return data as unknown as PublicAuctionRow;
-    } catch {
-      // Fall through to seed data.
+      if (error) {
+        console.warn("[api/lib/data] getPublicAuction error:", error.message);
+      } else if (data) {
+        return data as unknown as PublicAuctionRow;
+      }
+    } catch (error) {
+      console.warn("[api/lib/data] getPublicAuction failed:", error);
     }
   }
-  return seedAuctionRow(id);
+  return allowSeedFallback ? seedAuctionRow(id) : null;
 }
 
 export interface SitemapProduct {
@@ -169,13 +179,16 @@ export async function listPublicProducts(): Promise<SitemapProduct[]> {
         .select("id,created_at")
         .order("created_at", { ascending: false })
         .abortSignal(timeoutSignal());
-      if (!error && Array.isArray(data)) {
+      if (error) {
+        console.warn("[api/lib/data] listPublicProducts error:", error.message);
+      } else if (Array.isArray(data)) {
         return data.map((row) => ({ id: row.id, created_at: row.created_at ?? null }));
       }
-    } catch {
-      // Fall through to seed data.
+    } catch (error) {
+      console.warn("[api/lib/data] listPublicProducts failed:", error);
     }
   }
+  if (!allowSeedFallback) return [];
   try {
     const { createSeedDatabase } = await import("../../src/lib/seed");
     return createSeedDatabase()
@@ -199,17 +212,20 @@ export async function listPublicAuctions(): Promise<SitemapAuction[]> {
         .in("status", ["live", "scheduled"])
         .order("created_at", { ascending: false })
         .abortSignal(timeoutSignal());
-      if (!error && Array.isArray(data)) {
+      if (error) {
+        console.warn("[api/lib/data] listPublicAuctions error:", error.message);
+      } else if (Array.isArray(data)) {
         return data.map((row) => ({
           id: row.id,
           ends_at: row.ends_at ?? null,
           created_at: row.created_at ?? null,
         }));
       }
-    } catch {
-      // Fall through to seed data.
+    } catch (error) {
+      console.warn("[api/lib/data] listPublicAuctions failed:", error);
     }
   }
+  if (!allowSeedFallback) return [];
   try {
     const { createSeedDatabase } = await import("../../src/lib/seed");
     return createSeedDatabase()

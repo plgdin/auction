@@ -1,10 +1,11 @@
 import { useEffect } from "react";
-
-const SITE_URL = "https://lelam.co";
-const DEFAULT_TITLE = "Lelam — Pre-Loved Fashion & Surprise Auctions";
-const DEFAULT_DESCRIPTION =
-  "Shop one-of-a-kind pre-loved fashion on Lelam. Discover curated finds, make private offers, or bid in surprise auctions for a chance at a better price.";
-const DEFAULT_IMAGE = `${SITE_URL}/images/gpt/hero-jacket.jpg`;
+import {
+  DEFAULT_DESCRIPTION,
+  DEFAULT_IMAGE,
+  DEFAULT_IMAGE_ALT,
+  DEFAULT_TITLE,
+  SITE_URL,
+} from "./seo-meta";
 
 export interface SeoOptions {
   title: string;
@@ -61,7 +62,7 @@ export function applySeo(options: SeoOptions | null) {
   const image = /^https?:\/\//.test(rawImage)
     ? rawImage
     : `${SITE_URL}${rawImage.startsWith("/") ? rawImage : `/${rawImage}`}`;
-  const imageAlt = options?.imageAlt ?? "Pre-loved jacket featured on lelam.co";
+  const imageAlt = options?.imageAlt ?? DEFAULT_IMAGE_ALT;
   const type = options?.type ?? "website";
 
   document.title = title;

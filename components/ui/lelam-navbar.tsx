@@ -19,7 +19,7 @@ import {
 import { BookmarkNav, type BookmarkNavItem } from "@/components/ui/bookmark-nav";
 import { BottomNavBar } from "@/components/ui/bottom-nav-bar";
 import { navigate } from "@/src/components/Link";
-import { accountForUser, isExclusiveAffiliateUser } from "@/src/lib/affiliate";
+import { accountForUser, hasAffiliateAccess } from "@/src/lib/affiliate";
 import { useRoute } from "@/src/lib/router";
 import { useStore } from "@/src/lib/store";
 
@@ -243,7 +243,7 @@ export function LelamNavbar({
                     >
                       <Store size={16} /> Seller dashboard
                     </button>
-                    {isExclusiveAffiliateUser(user, accountForUser(user, db.affiliates)) && (
+                    {hasAffiliateAccess(accountForUser(user, db.affiliates)) && (
                       <button
                         type="button"
                         role="menuitem"

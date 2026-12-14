@@ -12,19 +12,16 @@ export async function lookupIndianPincode(
   if (pincodeCache.has(cleaned)) return pincodeCache.get(cleaned)!;
 
   try {
-    const res = await fetch(`https://api.postalpincode.in/pincode/${cleaned}`);
+    const res = await fetch(`/api/pincode?code=${encodeURIComponent(cleaned)}`, {
+      signal: AbortSignal.timeout(4000),
+    });
     if (!res.ok) return null;
     const data = await res.json();
-    if (Array.isArray(data) && data[0]?.Status === "Success" && data[0]?.PostOffice?.length) {
-      const po = data[0].PostOffice[0];
-      const result = {
-        city: po.District || po.Block || po.Division || po.Name || "",
-        state: po.State || "",
-      };
-      if (result.city && result.state) {
-        pincodeCache.set(cleaned, result);
-        return result;
-      }
+    const place = data?.result;
+    if (place?.city && place?.state) {
+      const result = { city: String(place.city), state: String(place.state) };
+      pincodeCache.set(cleaned, result);
+      return result;
     }
   } catch (err) {
     console.warn("[Pincode lookup error]:", err);

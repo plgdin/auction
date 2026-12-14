@@ -13,7 +13,8 @@ export function ProductCard({ product, compact = false }: { product: Product; co
   const inCart = cart.some((entry) => entry.product.id === product.id);
   const auction = db.auctions.find(
     (entry) =>
-      entry.productId === product.id && ["live", "scheduled"].includes(entry.status),
+      (entry.productId === product.id || (product.serverId && entry.productId === product.serverId)) &&
+      ["live", "scheduled"].includes(entry.status),
   );
   const available = product.status === "active" && !auction;
 

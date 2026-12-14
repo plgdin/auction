@@ -65,7 +65,7 @@ export function CheckoutPage() {
   const shipping = sellerIds.reduce((sum, sellerId) => {
     const sellerLines = lines.filter((line) => line.product.sellerId === sellerId);
     const sellerSubtotal = sellerLines.reduce((amount, line) => amount + line.unitPrice * line.quantity, 0);
-    return sum + (sellerSubtotal >= 199900 ? 0 : Math.max(0, ...sellerLines.map((line) => line.product.shippingFee)));
+    return sum + (sellerSubtotal >= db.settings.freeShippingThreshold ? 0 : Math.max(0, ...sellerLines.map((line) => line.product.shippingFee)));
   }, 0);
   const total = subtotal + shipping + platformFee + gst;
   const address = user?.addresses.find((item) => item.id === selectedAddress);
@@ -218,8 +218,11 @@ export function CheckoutPage() {
       }
 
       if (payment !== "cod") {
+        if (!checkoutGroupId && !uuidPattern.test(createdOrderIds[0] ?? "")) {
+          throw new Error("Online payment requires a live server order.");
+        }
         try {
-          const res = await payWithRazorpay(
+          await payWithRazorpay(
             {
               checkoutGroupId,
               orderId: createdOrderIds[0],
@@ -229,18 +232,6 @@ export function CheckoutPage() {
             { name: user.name, email: user.email, contact: user.phone },
           );
 
-          for (const oId of createdOrderIds) {
-            try {
-              await supabase.rpc("buyer_confirm_order_payment", {
-                p_order_id: oId,
-                p_payment_id: res.razorpay_payment_id || null,
-              });
-            } catch {
-              // fallback
-            }
-          }
-
-          payOrders(createdOrderIds);
           toast("Payment confirmed. Your order is in progress.", "success");
         } catch (payErr: any) {
           if (createdOrderIds[0]) {

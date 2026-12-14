@@ -12,10 +12,6 @@ export function formatMoney(paise: number, compact = false): string {
   }).format(rupees);
 }
 
-export function formatPercent(value: number): string {
-  return `${value}%`;
-}
-
 export function formatDate(iso: string): string {
   return new Intl.DateTimeFormat("en-IN", {
     day: "numeric",
@@ -86,8 +82,4 @@ export function conditionLabel(condition: string): string {
     .split("_")
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
-}
-
-export function orderStatusLabel(status: string): string {
-  return status.replaceAll("_", " ");
 }

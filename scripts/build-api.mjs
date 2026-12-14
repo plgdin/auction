@@ -16,7 +16,7 @@ import { build } from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "api");
-const entries = ["render", "sitemap", "health"];
+const entries = ["render", "sitemap", "health", "pincode"];
 
 fs.mkdirSync(outDir, { recursive: true });
 for (const file of fs.readdirSync(outDir)) {

@@ -15,7 +15,6 @@ import {
   DrawerFooter,
   DrawerClose,
 } from "@/components/ui/drawer";
-import { Button } from "@/components/ui/button";
 
 export interface CartDrawerProps {
   isOpen: boolean;
@@ -195,14 +194,14 @@ export function CartDrawer({ isOpen, onClose }: CartDrawerProps) {
               >
                 Discover pre-loved treasures in our thrift collection or explore live auctions.
               </p>
-              <Button
-                variant="outline"
+              <button
+                type="button"
                 style={{ fontFamily: SANS_FONT }}
-                className="mt-3.5 h-8 text-xs rounded-full border-[#5c3e29]/30 text-[#493022] hover:bg-[#ede3d4]"
+                className="mt-3.5 inline-flex items-center justify-center h-8 px-4 text-xs font-medium rounded-full border border-[#5c3e29]/30 bg-transparent text-[#493022] hover:bg-[#ede3d4] transition-colors cursor-pointer"
                 onClick={onClose}
               >
                 Browse pieces
-              </Button>
+              </button>
             </div>
           )}
         </DrawerBody>

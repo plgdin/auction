@@ -25,13 +25,3 @@ export function useRoute(): Route {
     [location.pathname, location.search, location.hash],
   );
 }
-
-export function useHashValue(key: string): string {
-  const route = useRoute();
-  return route.query.get(key) ?? "";
-}
-
-/** Current clean path including query, for auth redirects and analytics. */
-export function currentPath(): string {
-  return `${window.location.pathname}${window.location.search}` || "/";
-}

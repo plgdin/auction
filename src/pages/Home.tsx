@@ -1,6 +1,5 @@
 import {
   ArrowRight,
-  ArrowUpRight,
   Coins,
   Leaf,
   ShieldCheck,
@@ -8,13 +7,8 @@ import {
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { Hero } from "@/components/ui/animated-hero";
-import { ClothingRailHero } from "@/components/ui/product-rail-gallery";
-import { Link, navigate } from "../components/Link";
-import { useStore } from "../lib/store";
+import { navigate } from "../components/Link";
 import { REDUCED_MOTION, revealDelay, revealDuration, revealLift } from "../lib/motion";
-
-/** Toggles the interactive clothing rail section on the homepage. Kept in code, hidden for now. */
-const SHOW_RAIL = false;
 
 const SELLING_BENEFITS = [
   {
@@ -150,17 +144,6 @@ function SketchArrow() {
 }
 
 export function HomePage() {
-  const { db } = useStore();
-  const active = db.products.filter((product) => product.status === "active");
-  const railItems = active.slice(0, 8).map((product) => ({
-    id: product.id,
-    name: product.title,
-    description: product.description,
-    image: product.images[0],
-    tag: product.size,
-    details: [product.condition, product.category, product.sellerName],
-  }));
-
   return (
     <main
       id="top"
@@ -175,42 +158,6 @@ export function HomePage() {
     >
       {/* 1. TOP HERO SECTION */}
       <Hero />
-
-      {/* 3. PRESERVED INTERACTIVE CLOTHING RAIL GALLERY (hidden for now — flip SHOW_RAIL to restore) */}
-      {SHOW_RAIL && (
-      <motion.section
-        className="rail-section my-6 sm:my-10"
-        id="rack"
-        initial={{ opacity: 0, y: 35 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        viewport={{ once: true, margin: "-80px" }}
-        transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
-      >
-        {railItems.length > 0 ? (
-          <ClothingRailHero
-            items={railItems}
-            hanger="none"
-            autoplay={true}
-            eyebrow="ON THE RAIL · FRESH FROM THE CLOSET"
-            heading="Handle the pieces directly on the rack."
-            caption="Slide the hangers, brush across to swing, or click any piece to lift and inspect front and back."
-            action={
-              <Link href="/products" className="button button-olive inline-flex items-center gap-2">
-                Shop the full rail <ArrowRight size={16} />
-              </Link>
-            }
-          />
-        ) : (
-          <div className="section-wrap rail-empty">
-            <div className="eyebrow">THE RAIL IS EMPTY</div>
-            <h2>Be the first to hang something up.</h2>
-            <Link href="/sell/new" className="button button-olive">
-              Start selling <ArrowUpRight size={16} />
-            </Link>
-          </div>
-        )}
-      </motion.section>
-      )}
 
       {/* 4. "HOW SELLING ON LELAM.CO WORKS" STORYBOARD */}
       <section className="relative w-full py-10 sm:py-12 md:py-16 px-5 sm:px-8 md:px-12 lg:px-16">

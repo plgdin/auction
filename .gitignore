@@ -1,8 +1,9 @@
-﻿node_modules/
+node_modules/
 dist/
 test-results/
 playwright-report/
 *.tsbuildinfo
+cookies.txt
 .env
 .env.*
 !.env.example

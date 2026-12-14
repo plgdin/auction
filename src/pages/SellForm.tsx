@@ -28,7 +28,7 @@ const emptyForm = {
   description: "",
   brand: "",
   condition: "Good" as Condition,
-  category: "Clothing" as Category,
+  category: (CATEGORIES[0] ?? "Women") as Category,
   price: "",
   size: "",
   quantity: "1",
@@ -54,6 +54,7 @@ export function SellFormPage() {
   const [images, setImages] = useState<string[]>([]);
   const [imageUrl, setImageUrl] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [acceptedSellerTerms, setAcceptedSellerTerms] = useState(false);
 
   useEffect(() => {
@@ -132,9 +133,14 @@ export function SellFormPage() {
 
   const onFiles = (files: FileList | null) => {
     if (!files?.length) return;
+    const remaining = Math.max(0, 6 - images.length);
+    if (!remaining) {
+      toast("You can upload up to 6 photos.", "error");
+      return;
+    }
     setFileBusy(true);
     const readers = Array.from(files)
-      .slice(0, 4)
+      .slice(0, remaining)
       .map(
         (file) =>
           new Promise<string>((resolve, reject) => {
@@ -147,13 +153,14 @@ export function SellFormPage() {
     Promise.all(readers)
       .then((results) => {
         setImages((previous) => [...previous, ...results].slice(0, 6));
-        toast("Photos added. They stay in this browser.", "success");
+        toast("Photos added.", "success");
       })
       .catch(() => toast("Could not read that photo.", "error"))
       .finally(() => setFileBusy(false));
   };
 
-  const submit = () => {
+  const submit = async () => {
+    if (submitting) return;
     if (!acceptedSellerTerms) {
       toast("Please accept the seller terms before publishing or saving this listing.", "error");
       return;
@@ -174,28 +181,33 @@ export function SellFormPage() {
       auctionConsent: form.auctionConsent,
     };
 
-    if (editing) {
-      const result = updateListing(editing.id, input);
+    setSubmitting(true);
+    try {
+      if (editing) {
+        const result = await updateListing(editing.id, input);
+        if (result.ok) {
+          toast("Listing updated.", "success");
+          navigate(`/product/${editing.id}`);
+        } else {
+          toast(result.error, "error");
+        }
+        return;
+      }
+
+      const result = await createListing(input);
       if (result.ok) {
-        toast("Listing updated.", "success");
-        navigate(`/product/${editing.id}`);
+        toast("Listing created.", "success");
+        const back = route.query.get("next");
+        if (back && back.startsWith("/")) {
+          navigate(back);
+        } else {
+          navigate(`/product/${result.productId}`);
+        }
       } else {
         toast(result.error, "error");
       }
-      return;
-    }
-
-    const result = createListing(input);
-    if (result.ok) {
-      toast("Listing created.", "success");
-      const back = route.query.get("next");
-      if (back && back.startsWith("/")) {
-        navigate(back);
-      } else {
-        navigate(`/product/${result.productId}`);
-      }
-    } else {
-      toast(result.error, "error");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -457,10 +469,10 @@ export function SellFormPage() {
                 <div className="sell-payout-card" role="status">
                   <div>
                     <span>You pocket</span>
-                    <strong>{formatMoney(sellerNetPayout(Math.round(Number(form.price) * 100), user?.sellerTier))}</strong>
+                    <strong>{formatMoney(sellerNetPayout(Math.round(Number(form.price) * 100), user?.sellerTier, db.settings))}</strong>
                   </div>
                   <p>
-                    {sellerCommissionPercent(user?.sellerTier) === 5
+                    {sellerCommissionPercent(user?.sellerTier, db.settings) === 5
                       ? "5% verified seller commission, GST included — sell for ₹1,000 and you receive ₹950. Settlement starts after the 3-day buyer return-request window closes."
                       : "10% seller commission, GST included — sell for ₹1,000 and you receive ₹900. Settlement starts after the 3-day buyer return-request window closes."}
                   </p>
@@ -539,8 +551,8 @@ export function SellFormPage() {
                 <li>Buyer pays → rider collects from your door.</li>
                 <li>Settlement starts after the buyer&apos;s 3-day post-delivery request window closes.</li>
               </ol>
-              <button type="button" className="button button-olive summary-cta" onClick={submit}>
-                {editing ? "Save changes" : "Hang it on the rail"} <ArrowUpRight size={15} />
+              <button type="button" className="button button-olive summary-cta" disabled={submitting || fileBusy} onClick={() => void submit()}>
+                {submitting ? (editing ? "Saving…" : "Publishing…") : (editing ? "Save changes" : "Hang it on the rail")} <ArrowUpRight size={15} />
               </button>
               <Link href={adminContext ? nextHref : "/seller"} className="button button-ghost summary-cta">
                 {adminContext ? "Back to admin" : "Your dashboard"}
@@ -554,7 +566,7 @@ export function SellFormPage() {
               <ul>
                 <li>Doorstep delivery is available across India.</li>
                 <li>
-                  {sellerCommissionPercent(user?.sellerTier) === 5
+                  {sellerCommissionPercent(user?.sellerTier, db.settings) === 5
                     ? "5% verified seller commission, GST included — sell for ₹1,000 and you receive ₹950."
                     : "10% seller commission, GST included — sell for ₹1,000 and you receive ₹900."}
                 </li>
@@ -580,8 +592,8 @@ export function SellFormPage() {
           <strong>{form.title || "Untitled listing"}</strong>
           <em>{form.price ? formatMoney(Math.round(Number(form.price) * 100)) : "Add a price"}</em>
         </span>
-        <button type="button" className="button button-olive" onClick={submit}>
-          {editing ? "Save" : "Publish"}
+        <button type="button" className="button button-olive" disabled={submitting || fileBusy} onClick={() => void submit()}>
+          {submitting ? (editing ? "Saving…" : "Publishing…") : (editing ? "Save" : "Publish")}
         </button>
       </div>
     </main>

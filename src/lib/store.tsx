@@ -21,7 +21,6 @@ import type {
   Address,
   AffiliateAccount,
   AffiliateCommission,
-  Auction,
   AuctionFinancial,
   CartLine,
   Database,
@@ -39,9 +38,9 @@ import type {
 } from "./types";
 import {
   BUYER_PLATFORM_FEE_PAISE,
+  calculateFeeSplit,
   platformFeeGst,
   sellerCommission,
-  sellerNetPayout,
 } from "./sellerMath";
 import { isValidIndianPincode } from "./delivery";
 
@@ -76,6 +75,78 @@ const UI_TO_CONDITION_MAP: Record<Product["condition"], string> = {
   Fair: "fair",
 };
 
+function buildListingPayload(
+  input: {
+    title: string;
+    description: string;
+    brand?: string;
+    condition: Product["condition"];
+    category: Product["category"];
+    subcategory?: string;
+    askingPrice: number;
+    size?: string;
+    quantity: number;
+    location: string;
+    shippingFee: number;
+    allowOffers: boolean;
+    auctionConsent: boolean;
+  },
+  serverId?: string | null,
+) {
+  return {
+    ...(serverId ? { id: serverId } : {}),
+    title: input.title.trim(),
+    description: input.description.trim(),
+    brand: input.brand?.trim() || null,
+    condition: UI_TO_CONDITION_MAP[input.condition] || "good",
+    category: input.category,
+    subcategory: input.subcategory || null,
+    asking_price_paise: input.askingPrice,
+    size: input.size?.trim() || null,
+    quantity: input.quantity,
+    location: input.location || "Trivandrum, Kerala",
+    shipping_fee_paise: input.shippingFee,
+    allow_offers: input.allowOffers,
+    auction_consent: input.auctionConsent,
+  };
+}
+
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_UPLOAD_BYTES = 4_500_000;
+
+async function prepareImageBlob(dataUrl: string): Promise<Blob> {
+  const original = await (await fetch(dataUrl)).blob();
+  if (ALLOWED_IMAGE_MIME_TYPES.has(original.type) && original.size <= MAX_UPLOAD_BYTES) {
+    return original;
+  }
+
+  // Resize/re-encode oversized or unsupported browser images (e.g. >5 MB phone photos)
+  // so Supabase Storage accepts them instead of silently failing or exceeding RPC limits.
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("Unsupported photo format. Use JPG, PNG, or WebP."));
+    el.src = dataUrl;
+  });
+
+  const maxSide = 1600;
+  const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Could not process photo in this browser.");
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  for (const quality of [0.85, 0.7, 0.55]) {
+    const compressed = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", quality),
+    );
+    if (compressed && compressed.size <= MAX_UPLOAD_BYTES) return compressed;
+  }
+  throw new Error("Photo is too large even after compression. Choose a smaller image.");
+}
 
 async function uploadListingImages(uid: string, images: string[]): Promise<string[]> {
   const uploaded: string[] = [];
@@ -84,25 +155,41 @@ async function uploadListingImages(uid: string, images: string[]): Promise<strin
       uploaded.push(image);
       continue;
     }
-    try {
-      const blob = await (await fetch(image)).blob();
-      const extension = (blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
-      const path = `${uid}/${crypto.randomUUID()}.${extension}`;
-      const { error } = await supabase.storage
-        .from(PRODUCT_IMAGE_BUCKET)
-        .upload(path, blob, { contentType: blob.type, upsert: false });
-      if (error) {
-        console.warn("[Storage upload error]:", error.message);
-        uploaded.push(image);
-        continue;
-      }
-      const { data } = supabase.storage.from(PRODUCT_IMAGE_BUCKET).getPublicUrl(path);
-      uploaded.push(data.publicUrl);
-    } catch {
-      uploaded.push(image);
+    const blob = await prepareImageBlob(image);
+    const extension = (blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
+    const path = `${uid}/${crypto.randomUUID()}.${extension}`;
+    const { error } = await supabase.storage
+      .from(PRODUCT_IMAGE_BUCKET)
+      .upload(path, blob, { contentType: blob.type || "image/jpeg", upsert: false });
+    if (error) {
+      throw new Error(`Photo upload failed: ${error.message}`);
     }
+    const { data } = supabase.storage.from(PRODUCT_IMAGE_BUCKET).getPublicUrl(path);
+    uploaded.push(data.publicUrl);
   }
   return uploaded;
+}
+
+async function saveListingOnServer(
+  userId: string,
+  input: Parameters<typeof buildListingPayload>[0],
+  images: string[],
+  serverId?: string | null,
+): Promise<{ ok: true; productId: string } | { ok: false; error: string }> {
+  let uploadedImages: string[];
+  try {
+    uploadedImages = await uploadListingImages(userId, images);
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Could not upload listing photos." };
+  }
+  const { data: savedId, error } = await supabase.rpc("save_listing", {
+    p_payload: buildListingPayload(input, serverId),
+    p_images: uploadedImages,
+  });
+  if (error || !savedId) {
+    return { ok: false, error: error?.message || "Could not save your listing. Please try again." };
+  }
+  return { ok: true, productId: savedId as string };
 }
 
 
@@ -179,14 +266,17 @@ function futureIso(hours: number) {
 export function computeAuctionSettlement(
   _askingPrice: number,
   winningBid: number,
-  _commissionPct: number,
+  commissionPct: number,
   sellerTier?: SellerTier,
 ): Pick<AuctionFinancial, "sellerPayout" | "platformSubsidy" | "platformCommission"> {
-  const commission = sellerCommission(winningBid, sellerTier);
+  const split = calculateFeeSplit(winningBid, {
+    sellerTier,
+    settings: commissionPct,
+  });
   return {
-    sellerPayout: sellerNetPayout(winningBid, sellerTier),
+    sellerPayout: split.sellerPayoutPaise,
     platformSubsidy: 0,
-    platformCommission: commission,
+    platformCommission: split.sellerCommissionPaise,
   };
 }
 
@@ -305,7 +395,7 @@ function creditAffiliate(next: Database, order: Order): void {
     seller?.id !== order.buyerId &&
     (sellerAccount.referralMode === "seller" || sellerAccount.referralMode === "both")
   ) {
-    const platformFee = sellerCommission(order.subtotal, seller?.sellerTier);
+    const platformFee = sellerCommission(order.subtotal, seller?.sellerTier, next.settings);
     const amount =
       sellerAccount.commissionBasis === "platform_fee"
         ? Math.floor(platformFee * sellerAccount.commissionRate)
@@ -421,6 +511,7 @@ function releaseProductIfReserved(next: Database, productId: string) {
 function settleDueAuctions(next: Database, now: number): boolean {
   let changed = false;
   for (const auction of next.auctions) {
+    if (UUID_RE.test(auction.id)) continue;
     const product = next.products.find((item) => item.id === auction.productId);
     if (!product) continue;
 
@@ -688,8 +779,6 @@ interface StoreValue {
   }) => Promise<ActionResult>;
   signInWithGoogle: (idToken?: string) => Promise<ActionResult>;
   logout: () => void;
-  switchAccount: (userId: string) => void;
-  resetDemo: () => void;
   addToCart: (productId: string, quantity?: number) => ActionResult;
   removeFromCart: (productId: string) => void;
   setCartQuantity: (productId: string, quantity: number) => void;
@@ -714,8 +803,8 @@ interface StoreValue {
     status: NonNullable<Order["shipment"]>["status"],
     detail?: { provider?: string; awb?: string; trackingUrl?: string; note?: string },
   ) => ActionResult;
-  createListing: (input: ListingInput) => { ok: true; productId: string } | { ok: false; error: string };
-  updateListing: (productId: string, patch: Partial<ListingInput> & { status?: ProductStatus }) => ActionResult;
+  createListing: (input: ListingInput) => Promise<{ ok: true; productId: string } | { ok: false; error: string }>;
+  updateListing: (productId: string, patch: Partial<ListingInput> & { status?: ProductStatus }) => Promise<ActionResult>;
   removeListing: (productId: string) => ActionResult;
   toggleListingAvailability: (productId: string) => ActionResult;
   reportProduct: (productId: string, reason: string, details?: string) => ActionResult;
@@ -731,12 +820,12 @@ interface StoreValue {
   adminDeleteProduct: (productId: string) => Promise<ActionResult>;
   setUserBlocked: (userId: string, blocked: boolean) => void;
   updateSellerTier: (userId: string, tier: SellerTier) => ActionResult;
-  updateSettings: (patch: Partial<PlatformSettings>) => void;
-  generateAuctions: () => ActionResult;
-  scheduleAuction: (productId: string, startsAt: string, durationMinutes?: number) => ActionResult;
-  startAuctionNow: (auctionId: string) => void;
-  endAuctionNow: (auctionId: string) => void;
-  cancelAuction: (auctionId: string, reason: string) => void;
+  updateSettings: (patch: Partial<PlatformSettings>) => Promise<ActionResult>;
+  generateAuctions: () => Promise<ActionResult>;
+  scheduleAuction: (productId: string, startsAt: string, durationMinutes?: number) => Promise<ActionResult>;
+  startAuctionNow: (auctionId: string) => Promise<ActionResult>;
+  endAuctionNow: (auctionId: string) => Promise<ActionResult>;
+  cancelAuction: (auctionId: string, reason: string) => Promise<ActionResult>;
   markSettlementPaid: (settlementId: string) => Promise<ActionResult>;
   resolveReport: (reportId: string, status: Report["status"]) => void;
   createAffiliate: (input: {
@@ -772,6 +861,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [db, setDb] = useState<Database>(loadDatabase);
   const dbRef = useRef(db);
   const affiliateCaptureRef = useRef(false);
+  const startingAuctionsRef = useRef(new Set<string>());
+  const endingAuctionsRef = useRef(new Set<string>());
 
   const commit = useCallback((next: Database) => {
     dbRef.current = next;
@@ -852,140 +943,188 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  // Live Supabase Sync: Fetch real products and listen to Realtime changes
-  useEffect(() => {
-    let active = true;
+  // Live Supabase Sync: Fetch real products and auctions and listen to Realtime changes
+  const syncFromSupabase = useCallback(async () => {
+    try {
+      const { data: rows, error } = await supabase
+        .from("public_products")
+        .select("*")
+        .order("created_at", { ascending: false });
 
-    async function syncFromSupabase() {
-      try {
-        const { data: rows, error } = await supabase
-          .from("public_products")
-          .select("*")
-          .order("created_at", { ascending: false });
+      if (error) {
+        console.warn("[Supabase Sync] Products query returned:", error.message);
+        return;
+      }
 
-        if (error) {
-          console.warn("[Supabase Sync] Products query returned:", error.message);
-          return;
-        }
+      if (!Array.isArray(rows)) return;
 
-        if (active && Array.isArray(rows)) {
-          const CONDITION_TO_UI: Record<string, Product["condition"]> = {
-            new: "New",
-            like_new: "Like new",
-            good: "Good",
-            fair: "Fair",
-          };
+      const CONDITION_TO_UI: Record<string, Product["condition"]> = {
+        new: "New",
+        like_new: "Like new",
+        good: "Good",
+        fair: "Fair",
+      };
 
-          const liveProducts: Product[] = rows.map((r: any) => ({
-            id: r.id,
-            sellerId: r.seller_id,
-            sellerName: r.seller_name || "Seller",
-            title: r.title,
-            description: r.description || "",
-            brand: r.brand || undefined,
-            condition: CONDITION_TO_UI[r.condition] || "Good",
-            category: r.category || "Other",
-            subcategory: r.subcategory || undefined,
-            askingPrice: r.asking_price ?? r.asking_price_paise ?? 0,
-            images: Array.isArray(r.images) && r.images.length > 0 ? r.images : ["/images/denim.jpg"],
-            size: r.size || undefined,
-            quantity: r.quantity ?? 1,
-            isUnique: Boolean(r.is_unique),
-            location: r.location || "Trivandrum, Kerala",
-            shippingFee: r.shipping_fee ?? r.shipping_fee_paise ?? 4900,
-            status: r.status || "active",
-            allowOffers: Boolean(r.allow_offers),
-            auctionConsent: Boolean(r.auction_consent),
-            createdAt: r.created_at || new Date().toISOString(),
-            views: r.views || 0,
-            tag: r.tag || undefined,
-            color: r.color || "#e8e6df",
-            measurements: r.measurements || {},
-            flaws: r.flaws || [],
-            hasFlaws: Boolean(r.has_flaws),
-            gender: r.gender || undefined,
-            fit: r.fit || undefined,
-            countryOfOrigin: r.country_of_origin || undefined,
-            weightGrams: r.weight_grams || undefined,
-          }));
+      const [{ data: auctionRows, error: auctionError }, { data: profiles }, { data: settingRows }, auth] = await Promise.all([
+        supabase.from("auctions").select("*").order("starts_at", { ascending: true }),
+        supabase.from("profiles").select("id,email"),
+        supabase.from("platform_settings").select("key,value"),
+        supabase.auth.getUser(),
+      ]);
 
-          const next = clone(dbRef.current);
-          // Once the server catalog is available, hide local demo listings that cannot be ordered.
-          next.products = liveProducts;
-          const [{ data: auctionRows, error: auctionError }, { data: profiles }] = await Promise.all([
-            supabase.from("auctions").select("*").order("starts_at", { ascending: true }),
-            supabase.from("profiles").select("id,email"),
-          ]);
-          if (!auctionError && auctionRows) {
-            const [{ data: publicBids }, { data: ownBids }] = await Promise.all([
-              supabase.from("public_bids").select("*").order("created_at", { ascending: false }),
-              supabase.from("bids").select("id,auction_id,bidder_id,amount_paise,created_at"),
-            ]);
-            const auth = await supabase.auth.getUser();
-            const localUser = next.users.find(
-              (item) => item.email.toLowerCase() === auth.data.user?.email?.toLowerCase(),
-            );
-            next.auctions = auctionRows.map((row: any) => {
-              const profile = profiles?.find((item: any) => item.id === row.seller_id);
-              const seller = next.users.find((item) => item.email.toLowerCase() === profile?.email?.toLowerCase());
-              const bids = (publicBids ?? [])
-                .filter((bid: any) => bid.auction_id === row.id)
-                .map((bid: any) => {
-                  const own = ownBids?.find((candidate: any) => candidate.id === bid.id);
-                  return {
-                    id: bid.id,
-                    auctionId: row.id,
-                    bidderId: own?.bidder_id === auth.data.user?.id ? localUser?.id ?? own?.bidder_id ?? "" : "",
-                    amount: bid.amount_paise,
-                    alias: bid.alias,
-                    createdAt: bid.created_at,
-                  };
-                });
+      const next = clone(dbRef.current);
+      if (Array.isArray(settingRows)) {
+        const settingMap = new Map(settingRows.map((s: any) => [s.key, s.value]));
+        const readNum = (key: string, fallback: number) => {
+          const v = Number(settingMap.get(key));
+          return Number.isFinite(v) ? v : fallback;
+        };
+        const readBool = (key: string, fallback: boolean) => {
+          const v = settingMap.get(key);
+          return typeof v === "boolean" ? v : fallback;
+        };
+        next.settings = {
+          ...next.settings,
+          auctionEngineEnabled: readBool("auction_engine_enabled", next.settings.auctionEngineEnabled),
+          auctionDailyCount: readNum("auction_daily_count", next.settings.auctionDailyCount),
+          auctionStartPct: readNum("auction_start_pct", next.settings.auctionStartPct),
+          auctionDurationMinutes: readNum("auction_duration_minutes", next.settings.auctionDurationMinutes),
+          auctionMinIncrement: readNum("auction_min_increment_paise", next.settings.auctionMinIncrement),
+          auctionAntiSnipeSeconds: readNum("auction_anti_snipe_seconds", next.settings.auctionAntiSnipeSeconds),
+          auctionAntiSnipeTriggerSeconds: readNum(
+            "auction_anti_snipe_trigger_seconds",
+            next.settings.auctionAntiSnipeTriggerSeconds,
+          ),
+          auctionPaymentDeadlineMinutes: readNum(
+            "auction_payment_deadline_minutes",
+            next.settings.auctionPaymentDeadlineMinutes,
+          ),
+          offerValidityHours: readNum("offer_validity_hours", next.settings.offerValidityHours),
+          offerCheckoutHours: readNum("offer_checkout_hours", next.settings.offerCheckoutHours),
+          sellerAutoApprove: readBool("seller_auto_approve", next.settings.sellerAutoApprove),
+          shippingFee: readNum("shipping_fee_paise", next.settings.shippingFee),
+          freeShippingThreshold: readNum("free_shipping_threshold_paise", next.settings.freeShippingThreshold),
+          platformCommissionPct: readNum("platform_commission_pct", next.settings.platformCommissionPct),
+          bidRateLimitPerMinute: readNum("bid_rate_limit_per_minute", next.settings.bidRateLimitPerMinute),
+          affiliateCommissionPct: readNum("affiliate_commission_pct", next.settings.affiliateCommissionPct),
+          returnWindowDays: readNum("return_window_days", next.settings.returnWindowDays),
+        };
+      }
+      const authUser = auth.data.user;
+      const localUser = authUser
+        ? next.users.find((item) => item.email.toLowerCase() === authUser.email?.toLowerCase())
+        : undefined;
+
+      const resolveLocalUserId = (serverUserId: string) => {
+        if (authUser && serverUserId === authUser.id && localUser) return localUser.id;
+        const profile = profiles?.find((item: any) => item.id === serverUserId);
+        return next.users.find((item) => item.email.toLowerCase() === profile?.email?.toLowerCase())?.id ?? serverUserId;
+      };
+
+      const liveProducts: Product[] = rows.map((r: any) => ({
+        id: r.id,
+        sellerId: resolveLocalUserId(r.seller_id),
+        sellerName: r.seller_name || "Seller",
+        title: r.title,
+        description: r.description || "",
+        brand: r.brand || undefined,
+        condition: CONDITION_TO_UI[r.condition] || "Good",
+        category: r.category || "Other",
+        subcategory: r.subcategory || undefined,
+        askingPrice: r.asking_price ?? r.asking_price_paise ?? 0,
+        images: Array.isArray(r.images) && r.images.length > 0 ? r.images : ["/images/denim.jpg"],
+        size: r.size || undefined,
+        quantity: r.quantity ?? 1,
+        isUnique: Boolean(r.is_unique),
+        location: r.location || "Trivandrum, Kerala",
+        shippingFee: r.shipping_fee ?? r.shipping_fee_paise ?? 4900,
+        status: r.status || "active",
+        allowOffers: Boolean(r.allow_offers),
+        auctionConsent: Boolean(r.auction_consent),
+        createdAt: r.created_at || new Date().toISOString(),
+        views: r.views || 0,
+        tag: r.tag || undefined,
+        color: r.color || "#e8e6df",
+        measurements: r.measurements || {},
+        flaws: r.flaws || [],
+        hasFlaws: Boolean(r.has_flaws),
+        gender: r.gender || undefined,
+        fit: r.fit || undefined,
+        countryOfOrigin: r.country_of_origin || undefined,
+        weightGrams: r.weight_grams || undefined,
+      }));
+
+      // Once the server catalog is available, hide local demo listings that cannot be ordered.
+      next.products = liveProducts;
+
+      if (!auctionError && auctionRows) {
+        const [{ data: publicBids }, { data: ownBids }] = await Promise.all([
+          supabase.from("public_bids").select("*").order("created_at", { ascending: false }),
+          supabase.from("bids").select("id,auction_id,bidder_id,amount_paise,created_at"),
+        ]);
+        next.auctions = auctionRows.map((row: any) => {
+          const bids = (publicBids ?? [])
+            .filter((bid: any) => bid.auction_id === row.id)
+            .map((bid: any) => {
+              const own = ownBids?.find((candidate: any) => candidate.id === bid.id);
               return {
-                id: row.id,
-                productId: row.product_id,
-                sellerId: seller?.id ?? row.seller_id,
-                status: row.status,
-                startingPrice: row.starting_price_paise,
-                askingPrice: row.asking_price_paise,
-                currentBid: row.current_bid_paise ?? undefined,
-                highestBidderId: row.highest_bidder_id === auth.data.user?.id
-                  ? localUser?.id ?? row.highest_bidder_id
-                  : row.highest_bidder_id ?? undefined,
-                bidCount: row.bid_count,
-                minIncrement: row.min_increment_paise,
-                antiSnipeSeconds: row.anti_snipe_seconds,
-                startsAt: row.starts_at,
-                endsAt: row.ends_at,
-                originalEndsAt: row.original_ends_at,
-                bids,
-                createdAt: row.created_at,
-                cancelledReason: row.cancelled_reason ?? undefined,
-                winnerId: row.status === "completed" ? row.highest_bidder_id ?? undefined : undefined,
+                id: bid.id,
+                auctionId: row.id,
+                bidderId: own?.bidder_id === authUser?.id ? localUser?.id ?? own?.bidder_id ?? "" : "",
+                amount: bid.amount_paise,
+                alias: bid.alias,
+                createdAt: bid.created_at,
               };
             });
-          }
-          commit(next);
-        }
-      } catch (err) {
-        console.warn("[Supabase Sync] Failed to connect:", err);
+          const resolvedLeader = row.highest_bidder_id ? resolveLocalUserId(row.highest_bidder_id) : undefined;
+          return {
+            id: row.id,
+            productId: row.product_id,
+            sellerId: resolveLocalUserId(row.seller_id),
+            status: row.status,
+            startingPrice: row.starting_price_paise,
+            askingPrice: row.asking_price_paise,
+            currentBid: row.current_bid_paise ?? undefined,
+            highestBidderId: resolvedLeader,
+            bidCount: row.bid_count,
+            minIncrement: row.min_increment_paise,
+            antiSnipeSeconds: row.anti_snipe_seconds,
+            startsAt: row.starts_at,
+            endsAt: row.ends_at,
+            originalEndsAt: row.original_ends_at,
+            bids,
+            createdAt: row.created_at,
+            cancelledReason: row.cancelled_reason ?? undefined,
+            winnerId: row.status === "completed" ? resolvedLeader : undefined,
+          };
+        });
       }
+      commit(next);
+    } catch (err) {
+      console.warn("[Supabase Sync] Failed to connect:", err);
     }
+  }, [commit]);
 
-    syncFromSupabase();
+  useEffect(() => {
+    void syncFromSupabase();
 
     const channel = supabase
       .channel("public-products-channel")
       .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => {
-        syncFromSupabase();
+        void syncFromSupabase();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "auctions" }, () => {
+        void syncFromSupabase();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "bids" }, () => {
+        void syncFromSupabase();
       })
       .subscribe();
 
     return () => {
-      active = false;
-      supabase.removeChannel(channel);
+      void supabase.removeChannel(channel);
     };
-  }, [commit]);
+  }, [syncFromSupabase]);
 
   const syncRemoteCommerce = useCallback(async (authUser: any) => {
     try {
@@ -1000,8 +1139,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (localUser) {
         if (myProfile?.role && ["admin", "client", "buyer", "seller"].includes(myProfile.role)) {
           localUser.role = myProfile.role as any;
-        } else if (authUser.email?.toLowerCase() === "admin@lelam.com" || authUser.email?.toLowerCase() === "admin@lelam.co") {
-          localUser.role = "admin";
+        } else if (myProfile) {
+          localUser.role = "client";
         }
       }
       const localId = (id: string) => {
@@ -1187,11 +1326,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!email) return;
       const next = clone(current);
       let existing = next.users.find((u) => u.email.toLowerCase() === email);
-      const isAdmin =
-        email === "admin@lelam.com" ||
-        email === "admin@lelam.co" ||
-        sessionUser.user_metadata?.role === "admin" ||
-        sessionUser.app_metadata?.role === "admin";
 
       if (!existing) {
         const name =
@@ -1204,7 +1338,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           name,
           email,
           password: "",
-          role: isAdmin ? "admin" : "client",
+          role: "client",
           isSeller: true,
           addresses: [],
           joinedAt: nowIso(),
@@ -1212,11 +1346,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           location: "Trivandrum, Kerala",
         };
         next.users.push(existing);
-      } else if (isAdmin && existing.role !== "admin") {
-        existing.role = "admin";
       }
 
-      if (next.sessionUserId !== existing.id || (isAdmin && existing.role === "admin")) {
+      if (next.sessionUserId !== existing.id) {
         next.sessionUserId = existing.id;
         commit(next);
       }
@@ -1227,13 +1359,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         .eq("id", sessionUser.id)
         .single()
         .then(({ data }) => {
-          if (data?.role) {
-            const fresh = clone(dbRef.current);
-            const u = fresh.users.find((user) => user.email.toLowerCase() === email);
-            if (u && u.role !== data.role) {
-              u.role = data.role as any;
-              commit(fresh);
-            }
+          const resolvedRole =
+            data?.role && ["admin", "client", "buyer", "seller"].includes(data.role)
+              ? data.role
+              : "client";
+          const fresh = clone(dbRef.current);
+          const u = fresh.users.find((user) => user.email.toLowerCase() === email);
+          if (u && u.role !== resolvedRole) {
+            u.role = resolvedRole as any;
+            commit(fresh);
           }
         });
       const referralCode = getStoredRef();
@@ -1242,6 +1376,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (error) console.warn("[Supabase affiliate attribution]:", error.message);
         });
       }
+      void syncFromSupabase();
       void syncRemoteCommerce(sessionUser);
     };
 
@@ -1251,23 +1386,73 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) handleAuthUser(session.user);
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session?.user) {
+        handleAuthUser(session.user);
+      } else if (event === "SIGNED_OUT") {
+        const next = clone(dbRef.current);
+        if (next.sessionUserId !== null) {
+          next.sessionUserId = null;
+          commit(next);
+        }
+      }
     });
 
     return () => {
       subscription.unsubscribe();
     };
-  }, [commit, syncRemoteCommerce]);
+  }, [commit, syncFromSupabase, syncRemoteCommerce]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       const current = dbRef.current;
+      const now = Date.now();
       const next = clone(current);
-      if (advance(next, Date.now())) commit(next);
+      if (advance(next, now)) commit(next);
+
+      const activeUser = current.users.find((item) => item.id === current.sessionUserId);
+      if (!activeUser) return;
+      for (const auction of current.auctions) {
+        if (!UUID_RE.test(auction.id)) continue;
+        const startMs = new Date(auction.startsAt).getTime();
+        const endMs = new Date(auction.endsAt).getTime();
+        if (
+          auction.status === "scheduled" &&
+          startMs <= now &&
+          now < endMs &&
+          (auction.sellerId === activeUser.id || activeUser.role === "admin") &&
+          !startingAuctionsRef.current.has(auction.id)
+        ) {
+          startingAuctionsRef.current.add(auction.id);
+          void Promise.resolve(supabase.rpc("start_auction", { p_auction_id: auction.id }))
+            .then(({ error }) => {
+              if (!error) void syncFromSupabase();
+            })
+            .catch(() => {
+              startingAuctionsRef.current.delete(auction.id);
+            });
+        }
+        if (
+          auction.status === "live" &&
+          endMs <= now &&
+          !endingAuctionsRef.current.has(auction.id)
+        ) {
+          endingAuctionsRef.current.add(auction.id);
+          void Promise.resolve(supabase.rpc("end_auction", { p_auction_id: auction.id }))
+            .then(({ error }) => {
+              if (!error) {
+                void syncFromSupabase();
+                void refreshRemoteCommerce();
+              }
+            })
+            .catch(() => {
+              endingAuctionsRef.current.delete(auction.id);
+            });
+        }
+      }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [commit]);
+  }, [commit, refreshRemoteCommerce, syncFromSupabase]);
 
   const user = useMemo(
     () => db.users.find((candidate) => candidate.id === db.sessionUserId) ?? null,
@@ -1387,20 +1572,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     supabase.auth.signOut().catch((err) => {
       console.warn("[Supabase Auth signOut]:", err.message);
     });
-  }, [commit]);
-
-  const switchAccount = useCallback(
-    (userId: string) => {
-      const next = clone(dbRef.current);
-      next.sessionUserId = userId;
-      commit(next);
-    },
-    [commit],
-  );
-
-  const resetDemo = useCallback(() => {
-    const seeded = createSeedDatabase();
-    commit(seeded);
   }, [commit]);
 
   const addToCart = useCallback(
@@ -1934,16 +2105,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         } else {
           const seller = next.users.find((u) => u.id === target.sellerId);
-          const commission = sellerCommission(target.subtotal, seller?.sellerTier);
+          const split = calculateFeeSplit(target.subtotal, {
+            sellerTier: seller?.sellerTier,
+            settings: next.settings,
+          });
           next.settlements.unshift({
             id: uid("s"),
             sellerId: target.sellerId,
             orderId: target.id,
             source: target.source === "offer" ? "offer" : "marketplace",
             askingPrice: target.subtotal,
-            sellerPayout: sellerNetPayout(target.subtotal, seller?.sellerTier),
+            sellerPayout: split.sellerPayoutPaise,
             platformSubsidy: 0,
-            platformCommission: commission,
+            platformCommission: split.sellerCommissionPaise,
             buyerPlatformFee: target.platformFee ?? 0,
             paymentFee: 0,
             status: "pending",
@@ -2162,164 +2336,135 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const createListing = useCallback(
-    (input: ListingInput) => {
+    async (
+      input: ListingInput,
+    ): Promise<{ ok: true; productId: string } | { ok: false; error: string }> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
-      if (!activeUser) return { ok: false as const, error: "Sign in to list an item." };
-      if (!input.title.trim()) return { ok: false as const, error: "Add a title." };
-      if (!input.description.trim()) return { ok: false as const, error: "Add a description." };
+      if (!activeUser) return { ok: false, error: "Sign in to list an item." };
+      if (!input.title.trim()) return { ok: false, error: "Add a title." };
+      if (input.title.trim().length < 3) {
+        return { ok: false, error: "Title must be at least 3 characters." };
+      }
+      if (!input.description.trim()) return { ok: false, error: "Add a description." };
       if (!Number.isInteger(input.askingPrice) || input.askingPrice <= 0) {
-        return { ok: false as const, error: "Enter a valid asking price." };
+        return { ok: false, error: "Enter a valid asking price." };
       }
       if (!Number.isInteger(input.quantity) || input.quantity < 1) {
-        return { ok: false as const, error: "Quantity must be at least 1." };
+        return { ok: false, error: "Quantity must be at least 1." };
       }
-      if (!input.images.length) return { ok: false as const, error: "Add at least one photo." };
-      const next = clone(current);
-      const seller = next.users.find((item) => item.id === activeUser.id)!;
-      seller.isSeller = true;
-      if (seller.role === "buyer") seller.role = "seller";
-      // Admins publish straight to the shop; sellers follow the auto-approve setting.
-      const autoLive = activeUser.role === "admin" || next.settings.sellerAutoApprove;
-      const product: Product = {
-        id: uid("p"),
-        sellerId: seller.id,
-        sellerName: seller.name,
-        title: input.title.trim(),
-        description: input.description.trim(),
-        brand: input.brand?.trim() || undefined,
-        condition: input.condition,
-        category: input.category,
-        subcategory: input.subcategory,
-        askingPrice: input.askingPrice,
-        images: input.images,
-        size: input.size?.trim() || undefined,
-        quantity: input.quantity,
-        isUnique: input.quantity === 1,
-        location: input.location,
-        shippingFee: input.shippingFee,
-        status: autoLive ? "active" : "pending",
-        allowOffers: input.allowOffers,
-        auctionConsent: input.auctionConsent,
-        createdAt: nowIso(),
-        views: 0,
-        color: "#e8e6df",
-        moderationNote: autoLive ? undefined : "Waiting for admin approval.",
-      };
-      next.products.unshift(product);
-      pushNotification(
-        next,
-        seller.id,
-        "listing_created",
-        product.status === "active" ? "Your listing is live" : "Your listing is in review",
-        product.status === "active"
-          ? `${product.title} is now visible on the marketplace.`
-          : `${product.title} will go live after an admin review.`,
-        "/seller?tab=listings",
-      );
-      if (product.status === "pending") {
-        for (const admin of next.users.filter((candidate) => candidate.role === "admin")) {
-          pushNotification(
-            next,
-            admin.id,
-            "product_pending",
-            "A listing needs review",
-            `${product.title} from ${seller.name} is waiting for approval.`,
-            "/admin?tab=listings",
-          );
+      if (!input.images.length) return { ok: false, error: "Add at least one photo." };
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.user?.id) {
+        return {
+          ok: false,
+          error: "Your sign-in session expired. Please sign in again to publish your listing.",
+        };
+      }
+
+      const saved = await saveListingOnServer(session.user.id, input, input.images);
+      if (!saved.ok) return saved;
+      const savedId = saved.productId;
+
+      if (activeUser.role === "admin") {
+        const { error: approveError } = await supabase.rpc("admin_review_product", {
+          p_product_id: savedId,
+          p_approve: true,
+        });
+        if (approveError) {
+          console.warn("[Supabase admin_review_product publish]:", approveError.message);
         }
       }
-      commit(next);
-      // Supabase Realtime Persistence
-        (async () => {
-          try {
-            const { data: { session } } = await supabase.auth.getSession();
-            if (session?.user?.id) {
-              const uploadedImages = await uploadListingImages(session.user.id, input.images);
-              const { data: savedId, error: saveError } = await supabase.rpc("save_listing", {
-                p_payload: {
-                  title: input.title.trim(),
-                  description: input.description.trim(),
-                  brand: input.brand?.trim() || null,
-                  condition: UI_TO_CONDITION_MAP[input.condition] || "good",
-                  category: input.category,
-                  subcategory: input.subcategory || null,
-                  asking_price_paise: input.askingPrice,
-                  size: input.size?.trim() || null,
-                  quantity: input.quantity,
-                  location: input.location || "Trivandrum, Kerala",
-                  shipping_fee_paise: input.shippingFee,
-                  allow_offers: input.allowOffers,
-                  auction_consent: input.auctionConsent,
-                },
-                p_images: uploadedImages,
-              });
-              if (saveError) {
-                console.warn("[Supabase save_listing error]:", saveError.message);
-              } else if (savedId) {
-                // Remember the server UUID so admin actions reach the real row
-                // without changing the local id the UI is already using.
-                const link = clone(dbRef.current);
-                const linked = link.products.find((item) => item.id === product.id);
-                if (linked) {
-                  linked.serverId = savedId;
-                  commit(link);
-                }
-                if (activeUser.role === "admin") {
-                  // Admin listings bypass the review queue on the server too.
-                  const { error: approveError } = await supabase.rpc("admin_review_product", {
-                    p_product_id: savedId,
-                    p_approve: true,
-                  });
-                  if (approveError) {
-                    console.warn("[Supabase admin_review_product publish]:", approveError.message);
-                  }
-                }
-              }
-            }
-          } catch (err) {
-            console.warn("[Supabase save_listing error]:", err);
-          }
-        })();
 
-        return { ok: true as const, productId: product.id };
+      await syncFromSupabase();
+      const next = clone(dbRef.current);
+      const seller = next.users.find((item) => item.id === activeUser.id);
+      if (seller) {
+        seller.isSeller = true;
+        if (seller.role === "buyer") seller.role = "seller";
+      }
+      const syncedProduct = next.products.find((item) => item.id === savedId);
+      const isLive = syncedProduct ? syncedProduct.status === "active" : next.settings.sellerAutoApprove;
+      pushNotification(
+        next,
+        activeUser.id,
+        "listing_created",
+        isLive ? "Your listing is live" : "Your listing is in review",
+        isLive
+          ? `${input.title.trim()} is now visible on the marketplace.`
+          : `${input.title.trim()} will go live after an admin review.`,
+        "/seller?tab=listings",
+      );
+      commit(next);
+      return { ok: true, productId: savedId as string };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const updateListing = useCallback(
-    (productId: string, patch: Partial<ListingInput> & { status?: ProductStatus }): ActionResult => {
+    async (
+      productId: string,
+      patch: Partial<ListingInput> & { status?: ProductStatus },
+    ): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
-      const product = current.products.find((item) => item.id === productId);
+      const product = current.products.find(
+        (item) => item.id === productId || item.serverId === productId,
+      );
       if (!activeUser || !product) return { ok: false, error: "Listing not found." };
       if (product.sellerId !== activeUser.id && activeUser.role !== "admin") {
         return { ok: false, error: "Not your listing." };
       }
-      const next = clone(current);
-      const target = next.products.find((item) => item.id === productId)!;
-      if (patch.title !== undefined) target.title = patch.title.trim();
-      if (patch.description !== undefined) target.description = patch.description.trim();
-      if (patch.brand !== undefined) target.brand = patch.brand.trim() || undefined;
-      if (patch.condition !== undefined) target.condition = patch.condition;
-      if (patch.category !== undefined) target.category = patch.category;
-      if (patch.subcategory !== undefined) target.subcategory = patch.subcategory;
-      if (patch.askingPrice !== undefined) target.askingPrice = patch.askingPrice;
-      if (patch.images !== undefined) target.images = patch.images;
-      if (patch.size !== undefined) target.size = patch.size.trim() || undefined;
-      if (patch.quantity !== undefined) {
-        target.quantity = patch.quantity;
-        target.isUnique = patch.quantity === 1;
+
+      const merged: Product = {
+        ...product,
+        ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
+        ...(patch.description !== undefined ? { description: patch.description.trim() } : {}),
+        ...(patch.brand !== undefined ? { brand: patch.brand.trim() || undefined } : {}),
+        ...(patch.condition !== undefined ? { condition: patch.condition } : {}),
+        ...(patch.category !== undefined ? { category: patch.category } : {}),
+        ...(patch.subcategory !== undefined ? { subcategory: patch.subcategory } : {}),
+        ...(patch.askingPrice !== undefined ? { askingPrice: patch.askingPrice } : {}),
+        ...(patch.images !== undefined ? { images: patch.images } : {}),
+        ...(patch.size !== undefined ? { size: patch.size.trim() || undefined } : {}),
+        ...(patch.quantity !== undefined
+          ? { quantity: patch.quantity, isUnique: patch.quantity === 1 }
+          : {}),
+        ...(patch.location !== undefined ? { location: patch.location } : {}),
+        ...(patch.shippingFee !== undefined ? { shippingFee: patch.shippingFee } : {}),
+        ...(patch.allowOffers !== undefined ? { allowOffers: patch.allowOffers } : {}),
+        ...(patch.auctionConsent !== undefined ? { auctionConsent: patch.auctionConsent } : {}),
+        ...(patch.status ? { status: patch.status } : {}),
+      };
+
+      if (merged.title.length < 3) {
+        return { ok: false, error: "Title must be at least 3 characters." };
       }
-      if (patch.location !== undefined) target.location = patch.location;
-      if (patch.shippingFee !== undefined) target.shippingFee = patch.shippingFee;
-      if (patch.allowOffers !== undefined) target.allowOffers = patch.allowOffers;
-      if (patch.auctionConsent !== undefined) target.auctionConsent = patch.auctionConsent;
-      if (patch.status) target.status = patch.status;
+      if (!merged.description) return { ok: false, error: "Add a description." };
+      if (!Number.isInteger(merged.askingPrice) || merged.askingPrice <= 0) {
+        return { ok: false, error: "Enter a valid asking price." };
+      }
+
+      const remoteId = remoteProductId(merged);
+      if (remoteId) {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.user?.id) {
+          return { ok: false, error: "Please sign in again to save listing changes." };
+        }
+        const saved = await saveListingOnServer(session.user.id, merged, merged.images, remoteId);
+        if (!saved.ok) return saved;
+        await syncFromSupabase();
+        return { ok: true };
+      }
+
+      const next = clone(current);
+      const index = next.products.findIndex((item) => item.id === product.id);
+      if (index >= 0) next.products[index] = merged;
       commit(next);
       return { ok: true };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const removeListing = useCallback(
@@ -2392,6 +2537,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     async (auctionId: string, amount: number): Promise<PlaceBidResult> => {
       if (!Number.isInteger(amount) || amount <= 0) return { ok: false, error: "Enter a valid bid." };
       if (amount > 200_000_000) return { ok: false, error: "Bid exceeds maximum allowed limit." };
+
+      const current = dbRef.current;
+      const auctionSnapshot = current.auctions.find((item) => item.id === auctionId);
+      const activeUser = current.users.find((item) => item.id === current.sessionUserId);
+      if (auctionSnapshot) {
+        const minIncrement = Math.max(auctionSnapshot.minIncrement, current.settings.auctionMinIncrement);
+        const minBid = auctionSnapshot.currentBid != null
+          ? auctionSnapshot.currentBid + minIncrement
+          : auctionSnapshot.startingPrice;
+        if (amount < minBid) {
+          return {
+            ok: false,
+            error: `Bid must be at least ₹${Math.round(minBid / 100).toLocaleString("en-IN")}.`,
+          };
+        }
+        if (activeUser) {
+          const oneMinuteAgo = Date.now() - 60_000;
+          const recentBids = auctionSnapshot.bids.filter(
+            (bid) => bid.bidderId === activeUser.id && new Date(bid.createdAt).getTime() > oneMinuteAgo,
+          ).length;
+          if (recentBids >= Math.max(1, current.settings.bidRateLimitPerMinute)) {
+            return { ok: false, error: "Too many bids. Slow down and try again shortly." };
+          }
+        }
+      }
+
       const { data: authData } = await supabase.auth.getUser();
       if (!authData.user) return { ok: false, error: "Sign in to bid." };
       const { data, error } = await supabase.rpc("place_bid", {
@@ -2783,7 +2954,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateSettings = useCallback(
-    (patch: Partial<PlatformSettings>) => {
+    async (patch: Partial<PlatformSettings>): Promise<ActionResult> => {
+      const current = dbRef.current;
+      const actor = current.users.find((item) => item.id === current.sessionUserId);
+      if (actor?.role !== "admin") return { ok: false, error: "Admin access required." };
+
+      const keyMap: Array<[keyof PlatformSettings, string]> = [
+        ["auctionEngineEnabled", "auction_engine_enabled"],
+        ["auctionDailyCount", "auction_daily_count"],
+        ["auctionDurationMinutes", "auction_duration_minutes"],
+        ["auctionMinIncrement", "auction_min_increment_paise"],
+        ["auctionAntiSnipeSeconds", "auction_anti_snipe_seconds"],
+        ["auctionAntiSnipeTriggerSeconds", "auction_anti_snipe_trigger_seconds"],
+        ["auctionPaymentDeadlineMinutes", "auction_payment_deadline_minutes"],
+        ["offerValidityHours", "offer_validity_hours"],
+        ["offerCheckoutHours", "offer_checkout_hours"],
+        ["sellerAutoApprove", "seller_auto_approve"],
+        ["shippingFee", "shipping_fee_paise"],
+        ["freeShippingThreshold", "free_shipping_threshold_paise"],
+        ["platformCommissionPct", "platform_commission_pct"],
+        ["bidRateLimitPerMinute", "bid_rate_limit_per_minute"],
+        ["affiliateCommissionPct", "affiliate_commission_pct"],
+        ["returnWindowDays", "return_window_days"],
+      ];
+
+      for (const [prop, dbKey] of keyMap) {
+        if (patch[prop] !== undefined && patch[prop] !== current.settings[prop]) {
+          const { error } = await supabase.rpc("admin_update_setting", {
+            p_key: dbKey,
+            p_value: patch[prop],
+          });
+          if (error) return { ok: false, error: error.message };
+        }
+      }
+
       const next = clone(dbRef.current);
       next.settings = { ...next.settings, ...patch };
       next.auditLogs.unshift({
@@ -2795,65 +2999,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         createdAt: nowIso(),
       });
       commit(next);
+      return { ok: true };
     },
     [commit],
   );
 
-  const generateAuctions = useCallback((): ActionResult => {
+  const generateAuctions = useCallback(async (): Promise<ActionResult> => {
     const current = dbRef.current;
-    const next = clone(current);
-    const now = Date.now();
-    const eligible = next.products.filter(
-      (product) =>
-        product.status === "active" &&
-        product.quantity > 0 &&
-        product.auctionConsent &&
-        !next.auctions.some(
-          (auction) =>
-            auction.productId === product.id && ["scheduled", "live"].includes(auction.status),
-        ),
-    );
-    if (eligible.length < 3) {
-      return { ok: false, error: "Need at least 3 eligible listings with auction consent." };
+    const actor = current.users.find((item) => item.id === current.sessionUserId);
+    if (actor?.role !== "admin") return { ok: false, error: "Admin access required." };
+
+    const { data: authData } = await supabase.auth.getUser();
+    if (!authData.user) {
+      return { ok: false, error: "Sign in with a server admin account to generate auctions." };
     }
-    const shuffled = [...eligible].sort(() => Math.random() - 0.5);
-    const count = Math.min(next.settings.auctionDailyCount, shuffled.length);
-    let created = 0;
-    for (let index = 0; index < count; index += 1) {
-      const product = shuffled[index];
-      const startsAt = now + (25 + index * 42 + Math.floor(Math.random() * 15)) * 60_000;
-      const endsAt = startsAt + next.settings.auctionDurationMinutes * 60_000;
-      const startingPrice = Math.max(
-        100,
-        Math.round((product.askingPrice * 50) / 100 / 100) * 100,
-      );
-      const auction: Auction = {
-        id: uid("a"),
-        productId: product.id,
-        sellerId: product.sellerId,
-        status: "scheduled",
-        startingPrice,
-        askingPrice: product.askingPrice,
-        bidCount: 0,
-        minIncrement: next.settings.auctionMinIncrement,
-        antiSnipeSeconds: next.settings.auctionAntiSnipeSeconds,
-        startsAt: new Date(startsAt).toISOString(),
-        endsAt: new Date(endsAt).toISOString(),
-        originalEndsAt: new Date(endsAt).toISOString(),
-        createdAt: nowIso(),
-        bids: [],
+
+    const { data, error } = await supabase.rpc("generate_auctions");
+    if (error) return { ok: false, error: error.message };
+
+    const created = Number(data ?? 0);
+    if (created <= 0) {
+      return {
+        ok: false,
+        error: "No eligible 1-of-1 listings with auction consent found to schedule.",
       };
-      next.auctions.unshift(auction);
-      pushNotification(
-        next,
-        product.sellerId,
-        "auction_selected",
-        "Your item was selected for auction",
-        `${product.title} is scheduled at ${new Date(startsAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}.`,
-        "/seller?tab=auctions",
-      );
-      created += 1;
     }
+
+    await syncFromSupabase();
+    const next = clone(dbRef.current);
     next.auditLogs.unshift({
       id: uid("al"),
       actorId: next.sessionUserId ?? "",
@@ -2864,115 +3037,164 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     commit(next);
     return { ok: true };
-  }, [commit]);
+  }, [commit, syncFromSupabase]);
 
   const scheduleAuction = useCallback(
-    (productId: string, startsAt: string, durationMinutes?: number): ActionResult => {
-      const current = dbRef.current;
-      const product = current.products.find((item) => item.id === productId);
-      if (!product) return { ok: false, error: "Listing not found." };
-      if (product.status !== "active") return { ok: false, error: "Only active listings can be auctioned." };
-      const next = clone(current);
-      const duration = durationMinutes ?? next.settings.auctionDurationMinutes;
+    async (productId: string, startsAt: string, durationMinutes?: number): Promise<ActionResult> => {
       const start = new Date(startsAt).getTime();
       if (Number.isNaN(start)) return { ok: false, error: "Choose a valid start time." };
-      const auction: Auction = {
-        id: uid("a"),
-        productId,
-        sellerId: product.sellerId,
-        status: start <= Date.now() ? "live" : "scheduled",
-        startingPrice: Math.max(
-          100,
-          Math.round((product.askingPrice * 50) / 100 / 100) * 100,
-        ),
-        askingPrice: product.askingPrice,
-        bidCount: 0,
-        minIncrement: next.settings.auctionMinIncrement,
-        antiSnipeSeconds: next.settings.auctionAntiSnipeSeconds,
-        startsAt: start <= Date.now() ? nowIso() : new Date(start).toISOString(),
-        endsAt: new Date(Math.max(start, Date.now()) + duration * 60_000).toISOString(),
-        originalEndsAt: new Date(Math.max(start, Date.now()) + duration * 60_000).toISOString(),
-        createdAt: nowIso(),
-        bids: [],
-      };
-      next.auctions.unshift(auction);
-      pushNotification(
-        next,
-        product.sellerId,
-        "auction_selected",
-        "Your item was scheduled for auction",
-        `${product.title} is scheduled for auction.`,
-        "/seller?tab=auctions",
+
+      const current = dbRef.current;
+      const product = current.products.find(
+        (item) => item.id === productId || item.serverId === productId,
       );
+      if (!product) return { ok: false, error: "Listing not found." };
+      if (product.status !== "active") {
+        return { ok: false, error: "Only active listings can be auctioned." };
+      }
+      if (!product.isUnique || product.quantity !== 1) {
+        return { ok: false, error: "Only single 1-of-1 items (quantity 1) can be auctioned." };
+      }
+
+      const { data: authData } = await supabase.auth.getUser();
+      if (!authData.user) return { ok: false, error: "Sign in to schedule an auction." };
+
+      const remoteId = remoteProductId(product);
+      if (!remoteId) {
+        return {
+          ok: false,
+          error: "This listing has not synced to the server yet. Refresh and try again.",
+        };
+      }
+
+      // Server schedule_auction requires auction_consent = true; opt the listing in
+      // automatically when the seller/admin explicitly schedules an auction for it.
+      if (!product.auctionConsent) {
+        const saved = await saveListingOnServer(
+          authData.user.id,
+          { ...product, auctionConsent: true },
+          product.images,
+          remoteId,
+        );
+        if (!saved.ok) return saved;
+      }
+
+      const { data: auctionId, error } = await supabase.rpc("schedule_auction", {
+        p_product_id: remoteId,
+        p_starts_at: new Date(start).toISOString(),
+        p_duration_minutes: durationMinutes ?? null,
+      });
+      if (error) return { ok: false, error: error.message };
+
+      if (start <= Date.now() && auctionId) {
+        const { error: startError } = await supabase.rpc("start_auction", {
+          p_auction_id: auctionId,
+        });
+        if (startError) return { ok: false, error: startError.message };
+      }
+
+      await syncFromSupabase();
+      const next = clone(dbRef.current);
       next.auditLogs.unshift({
         id: uid("al"),
         actorId: next.sessionUserId ?? "",
         action: "auction.schedule",
         entityType: "auction",
-        entityId: auction.id,
+        entityId: typeof auctionId === "string" ? auctionId : undefined,
         detail: `Scheduled ${product.title}.`,
         createdAt: nowIso(),
       });
       commit(next);
       return { ok: true };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const startAuctionNow = useCallback(
-    (auctionId: string) => {
-      const next = clone(dbRef.current);
-      const auction = next.auctions.find((item) => item.id === auctionId);
-      if (!auction || auction.status !== "scheduled") return;
-      const start = Date.now();
-      auction.status = "live";
-      auction.startsAt = new Date(start).toISOString();
-      auction.endsAt = new Date(start + next.settings.auctionDurationMinutes * 60_000).toISOString();
-      auction.originalEndsAt = auction.endsAt;
-      commit(next);
+    async (auctionId: string): Promise<ActionResult> => {
+      if (!UUID_RE.test(auctionId)) {
+        const next = clone(dbRef.current);
+        const auction = next.auctions.find((item) => item.id === auctionId);
+        if (!auction || auction.status !== "scheduled") {
+          return { ok: false, error: "Only scheduled auctions can be started." };
+        }
+        const start = Date.now();
+        auction.status = "live";
+        auction.startsAt = new Date(start).toISOString();
+        auction.endsAt = new Date(start + next.settings.auctionDurationMinutes * 60_000).toISOString();
+        auction.originalEndsAt = auction.endsAt;
+        commit(next);
+        return { ok: true };
+      }
+
+      const { error } = await supabase.rpc("start_auction", { p_auction_id: auctionId });
+      if (error) return { ok: false, error: error.message };
+      await syncFromSupabase();
+      return { ok: true };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const endAuctionNow = useCallback(
-    (auctionId: string) => {
-      const next = clone(dbRef.current);
-      const auction = next.auctions.find((item) => item.id === auctionId);
-      if (!auction || auction.status !== "live") return;
-      auction.endsAt = new Date(Date.now() - 1000).toISOString();
-      advance(next, Date.now());
-      commit(next);
+    async (auctionId: string): Promise<ActionResult> => {
+      if (!UUID_RE.test(auctionId)) {
+        const next = clone(dbRef.current);
+        const auction = next.auctions.find((item) => item.id === auctionId);
+        if (!auction || auction.status !== "live") {
+          return { ok: false, error: "Auction is not live." };
+        }
+        auction.endsAt = new Date(Date.now() - 1000).toISOString();
+        advance(next, Date.now());
+        commit(next);
+        return { ok: true };
+      }
+
+      const { error } = await supabase.rpc("end_auction", { p_auction_id: auctionId });
+      if (error) return { ok: false, error: error.message };
+      await Promise.all([syncFromSupabase(), refreshRemoteCommerce()]);
+      return { ok: true };
     },
-    [commit],
+    [commit, refreshRemoteCommerce, syncFromSupabase],
   );
 
   const cancelAuction = useCallback(
-    (auctionId: string, reason: string) => {
-      const next = clone(dbRef.current);
-      const auction = next.auctions.find((item) => item.id === auctionId);
-      if (!auction) return;
-      auction.status = "cancelled";
-      auction.cancelledReason = reason;
-      pushNotification(
-        next,
-        auction.sellerId,
-        "auction_cancelled",
-        "Auction cancelled",
-        `An auction was cancelled. Reason: ${reason}`,
-        "/seller?tab=auctions",
-      );
-      next.auditLogs.unshift({
-        id: uid("al"),
-        actorId: next.sessionUserId ?? "",
-        action: "auction.cancel",
-        entityType: "auction",
-        entityId: auctionId,
-        detail: reason,
-        createdAt: nowIso(),
+    async (auctionId: string, reason: string): Promise<ActionResult> => {
+      if (!UUID_RE.test(auctionId)) {
+        const next = clone(dbRef.current);
+        const auction = next.auctions.find((item) => item.id === auctionId);
+        if (!auction) return { ok: false, error: "Auction not found." };
+        auction.status = "cancelled";
+        auction.cancelledReason = reason;
+        pushNotification(
+          next,
+          auction.sellerId,
+          "auction_cancelled",
+          "Auction cancelled",
+          `An auction was cancelled. Reason: ${reason}`,
+          "/seller?tab=auctions",
+        );
+        next.auditLogs.unshift({
+          id: uid("al"),
+          actorId: next.sessionUserId ?? "",
+          action: "auction.cancel",
+          entityType: "auction",
+          entityId: auctionId,
+          detail: reason,
+          createdAt: nowIso(),
+        });
+        commit(next);
+        return { ok: true };
+      }
+
+      const { error } = await supabase.rpc("cancel_auction", {
+        p_auction_id: auctionId,
+        p_reason: reason.trim() || null,
       });
-      commit(next);
+      if (error) return { ok: false, error: error.message };
+      await syncFromSupabase();
+      return { ok: true };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const markSettlementPaid = useCallback(
@@ -3303,8 +3525,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     register,
     signInWithGoogle,
     logout,
-    switchAccount,
-    resetDemo,
     addToCart,
     removeFromCart,
     setCartQuantity,

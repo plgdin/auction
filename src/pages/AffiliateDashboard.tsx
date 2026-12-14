@@ -1,7 +1,7 @@
 import { Lock, UserRound } from "lucide-react";
 import { AffiliateDashboardView } from "../components/AffiliateDashboardView";
 import { Link } from "../components/Link";
-import { accountForUser, isExclusiveAffiliateUser } from "../lib/affiliate";
+import { accountForUser, hasAffiliateAccess } from "../lib/affiliate";
 import { useSeo } from "../lib/seo";
 import { useStore } from "../lib/store";
 
@@ -33,9 +33,9 @@ export function AffiliateDashboardPage() {
   }
 
   const affiliateAccount = accountForUser(user, db.affiliates);
-  const allowed = isExclusiveAffiliateUser(user, affiliateAccount);
+  const allowed = hasAffiliateAccess(affiliateAccount);
 
-  if (!allowed) {
+  if (!allowed || !affiliateAccount) {
     return (
       <main className="page-shell">
         <div className="section-wrap empty-state page-empty">
@@ -62,7 +62,7 @@ export function AffiliateDashboardPage() {
               <div className="eyebrow">PARTNER DASHBOARD</div>
               <h1>{user.name}</h1>
               <p>
-                {user.email} · Affiliate code <strong>varshinisprabhu</strong>
+                {user.email} · Affiliate code <strong>{affiliateAccount.code}</strong>
               </p>
             </div>
             <div className="account-header-actions">

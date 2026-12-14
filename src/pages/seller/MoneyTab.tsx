@@ -13,7 +13,7 @@ export function MoneyTab() {
   const { db, user } = useStore();
   if (!user) return null;
 
-  const commPct = sellerCommissionPercent(user.sellerTier);
+  const commPct = sellerCommissionPercent(user.sellerTier, db.settings);
 
   const mySettlements = db.settlements
     .filter((settlement) => settlement.sellerId === user.id)

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, Gavel, Tag } from "lucide-react";
+import { ArrowUpRight, Tag } from "lucide-react";
 import { Link } from "../Link";
 import { Countdown } from "../Countdown";
 import { formatDate, formatMoney, timeAgo } from "../../lib/format";
@@ -300,23 +300,6 @@ export function SettlementLedgerRow({
         {formatMoney(payout)}
       </span>
       <span className={`status-pill ${tone}`}>{label}</span>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------ make line -- */
-
-export function NoListingsYet() {
-  return (
-    <div className="empty-state page-empty">
-      <Gavel size={34} />
-      <h2>
-        Your shelf wants <em>back.</em>
-      </h2>
-      <p>Two minutes and one photo is enough to hang the first piece on the rail.</p>
-      <Link href="/sell" className="button button-olive">
-        List the first piece
-      </Link>
     </div>
   );
 }

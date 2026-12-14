@@ -14,47 +14,27 @@ import { StatusPill } from "./Ui";
 import {
   accountForUser,
   affiliateUrl,
-  EXCLUSIVE_AFFILIATE_CODE,
-  isExclusiveAffiliateUser,
+  hasAffiliateAccess,
   summariseAffiliate,
 } from "../lib/affiliate";
 import { formatDate, formatMoney } from "../lib/format";
 import { useStore } from "../lib/store";
 import { toast } from "../lib/toast";
-import type { AffiliateAccount } from "../lib/types";
 
 export function AffiliateDashboardView() {
   const { db, user, refreshRemoteCommerce } = useStore();
   const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
-    if (user && isExclusiveAffiliateUser(user)) {
+    if (user) {
       void refreshRemoteCommerce();
     }
   }, [user?.id, refreshRemoteCommerce]);
 
   if (!user) return null;
 
-  const syncedAccount = accountForUser(user, db.affiliates);
-  const fallbackAccount: AffiliateAccount | null =
-    !syncedAccount && isExclusiveAffiliateUser(user)
-      ? {
-          id: `aff-${user.id}`,
-          userId: user.id,
-          name: user.name || "varshinisprabhu",
-          code: EXCLUSIVE_AFFILIATE_CODE,
-          kind: "creator",
-          email: user.email,
-          commissionRate: 0.01,
-          referralMode: "seller",
-          commissionBasis: "platform_fee",
-          status: "active",
-          createdAt: user.joinedAt,
-        }
-      : null;
-
-  const affiliateAccount = syncedAccount ?? fallbackAccount;
-  if (!affiliateAccount || !isExclusiveAffiliateUser(user, affiliateAccount)) {
+  const affiliateAccount = accountForUser(user, db.affiliates);
+  if (!affiliateAccount || !hasAffiliateAccess(affiliateAccount)) {
     return null;
   }
 

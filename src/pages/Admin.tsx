@@ -69,6 +69,7 @@ export function AdminPage() {
   const [deleteId, setDeleteId] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [reviewingId, setReviewingId] = useState("");
+  const [auctionBusyId, setAuctionBusyId] = useState("");
   const [settings, setSettings] = useState(db.settings);
   const [affiliateForm, setAffiliateForm] = useState({
     name: "",
@@ -317,13 +318,16 @@ export function AdminPage() {
             <button
               type="button"
               className="button button-ghost"
-              onClick={() => {
-                const result = generateAuctions();
+              disabled={auctionBusyId === "generate"}
+              onClick={async () => {
+                setAuctionBusyId("generate");
+                const result = await generateAuctions();
+                setAuctionBusyId("");
                 if (result.ok) toast("Auction schedule generated.", "success");
                 else toast(result.error, "error");
               }}
             >
-              <Sparkles size={15} /> Generate auctions
+              <Sparkles size={15} /> {auctionBusyId === "generate" ? "Generating…" : "Generate auctions"}
             </button>
             <Link
               href="/sell/new?next=%2Fadmin%3Ftab%3Dlistings"
@@ -451,7 +455,9 @@ export function AdminPage() {
               {liveAuctions.length ? (
                 <div className="mini-auction-grid">
                   {liveAuctions.map((auction) => {
-                    const product = db.products.find((item) => item.id === auction.productId);
+                    const product = db.products.find(
+                      (item) => item.id === auction.productId || item.serverId === auction.productId,
+                    );
                     if (!product) return null;
                     return (
                       <div key={auction.id} className="mini-auction">
@@ -467,9 +473,13 @@ export function AdminPage() {
                         <button
                           type="button"
                           className="text-link"
-                          onClick={() => {
-                            endAuctionNow(auction.id);
-                            toast("Auction ended and settled.", "success");
+                          disabled={auctionBusyId === auction.id}
+                          onClick={async () => {
+                            setAuctionBusyId(auction.id);
+                            const result = await endAuctionNow(auction.id);
+                            setAuctionBusyId("");
+                            if (result.ok) toast("Auction ended and settled.", "success");
+                            else toast(result.error, "error");
                           }}
                         >
                           End
@@ -1004,13 +1014,16 @@ export function AdminPage() {
               <button
                 type="button"
                 className="text-link"
-                onClick={() => {
-                  const result = generateAuctions();
+                disabled={auctionBusyId === "generate"}
+                onClick={async () => {
+                  setAuctionBusyId("generate");
+                  const result = await generateAuctions();
+                  setAuctionBusyId("");
                   if (result.ok) toast("Auction schedule generated.", "success");
                   else toast(result.error, "error");
                 }}
               >
-                <Sparkles size={14} /> Generate schedule
+                <Sparkles size={14} /> {auctionBusyId === "generate" ? "Generating…" : "Generate schedule"}
               </button>
             </div>
             {db.auctions.length ? (
@@ -1018,7 +1031,9 @@ export function AdminPage() {
                 {[...db.auctions]
                   .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
                   .map((auction) => {
-                    const product = db.products.find((item) => item.id === auction.productId);
+                    const product = db.products.find(
+                      (item) => item.id === auction.productId || item.serverId === auction.productId,
+                    );
                     if (!product) return null;
                     return (
                       <article key={auction.id} className="seller-auction">
@@ -1045,9 +1060,13 @@ export function AdminPage() {
                             <button
                               type="button"
                               className="text-link"
-                              onClick={() => {
-                                startAuctionNow(auction.id);
-                                toast("Auction started.", "success");
+                              disabled={auctionBusyId === auction.id}
+                              onClick={async () => {
+                                setAuctionBusyId(auction.id);
+                                const result = await startAuctionNow(auction.id);
+                                setAuctionBusyId("");
+                                if (result.ok) toast("Auction started.", "success");
+                                else toast(result.error, "error");
                               }}
                             >
                               Start
@@ -1057,9 +1076,13 @@ export function AdminPage() {
                             <button
                               type="button"
                               className="text-link"
-                              onClick={() => {
-                                endAuctionNow(auction.id);
-                                toast("Auction ended and settled.", "success");
+                              disabled={auctionBusyId === auction.id}
+                              onClick={async () => {
+                                setAuctionBusyId(auction.id);
+                                const result = await endAuctionNow(auction.id);
+                                setAuctionBusyId("");
+                                if (result.ok) toast("Auction ended and settled.", "success");
+                                else toast(result.error, "error");
                               }}
                             >
                               End
@@ -1069,10 +1092,14 @@ export function AdminPage() {
                             <button
                               type="button"
                               className="text-link danger"
-                              onClick={() => {
+                              disabled={auctionBusyId === auction.id}
+                              onClick={async () => {
                                 if (!window.confirm("Cancel this auction?")) return;
-                                cancelAuction(auction.id, "Cancelled by admin.");
-                                toast("Auction cancelled.");
+                                setAuctionBusyId(auction.id);
+                                const result = await cancelAuction(auction.id, "Cancelled by admin.");
+                                setAuctionBusyId("");
+                                if (result.ok) toast("Auction cancelled.");
+                                else toast(result.error, "error");
                               }}
                             >
                               Cancel
@@ -1893,10 +1920,11 @@ export function AdminPage() {
             </div>
             <form
               className="panel settings-form"
-              onSubmit={(event) => {
+              onSubmit={async (event) => {
                 event.preventDefault();
-                updateSettings(settings);
-                toast("Settings saved.", "success");
+                const result = await updateSettings(settings);
+                if (result.ok) toast("Settings saved.", "success");
+                else toast(result.error, "error");
               }}
             >
               <div className="settings-grid">
@@ -2076,11 +2104,18 @@ export function AdminPage() {
                     }
                   />
                 </Field>
-                <Field label="Seller commission (%)" hint="Fixed at 10% of the full sale price.">
+                <Field label="Seller commission (%)" hint="Configured in platform settings.">
                   <input
                     type="number"
-                    value={10}
-                    readOnly
+                    min={0}
+                    max={50}
+                    value={settings.platformCommissionPct}
+                    onChange={(event) =>
+                      setSettings((previous) => ({
+                        ...previous,
+                        platformCommissionPct: Number(event.target.value),
+                      }))
+                    }
                   />
                 </Field>
                 <Field label="Bid rate limit (per minute)">
