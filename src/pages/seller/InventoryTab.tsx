@@ -145,8 +145,8 @@ export function InventoryTab() {
                     <button
                       type="button"
                       className="text-link"
-                      onClick={() => {
-                        const result = toggleListingAvailability(product.id);
+                      onClick={async () => {
+                        const result = await toggleListingAvailability(product.id);
                         if (!result.ok) toast(result.error, "error");
                         else toast(product.status === "active" ? "Listing paused." : "Listing back on the rail.");
                       }}
@@ -158,9 +158,9 @@ export function InventoryTab() {
                     <button
                       type="button"
                       className="text-link danger"
-                      onClick={() => {
+                      onClick={async () => {
                         if (!window.confirm("Remove this listing from the rail?")) return;
-                        const result = removeListing(product.id);
+                        const result = await removeListing(product.id);
                         if (!result.ok) toast(result.error, "error");
                         else toast("Listing removed.");
                       }}

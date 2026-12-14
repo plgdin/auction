@@ -229,9 +229,9 @@ export function SellFormPage() {
               <button
                 type="button"
                 className="text-link remove-link"
-                onClick={() => {
+                onClick={async () => {
                   if (!window.confirm("Remove this listing from the rail?")) return;
-                  const result = removeListing(editing.id);
+                  const result = await removeListing(editing.id);
                   if (result.ok) {
                     toast("Listing removed.");
                     navigate("/seller?tab=inventory");

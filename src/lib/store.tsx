@@ -833,8 +833,8 @@ interface StoreValue {
   ) => ActionResult;
   createListing: (input: ListingInput) => Promise<{ ok: true; productId: string } | { ok: false; error: string }>;
   updateListing: (productId: string, patch: Partial<ListingInput> & { status?: ProductStatus }) => Promise<ActionResult>;
-  removeListing: (productId: string) => ActionResult;
-  toggleListingAvailability: (productId: string) => ActionResult;
+  removeListing: (productId: string) => Promise<ActionResult>;
+  toggleListingAvailability: (productId: string) => Promise<ActionResult>;
   reportProduct: (productId: string, reason: string, details?: string) => Promise<ActionResult>;
   placeBid: (auctionId: string, amount: number) => Promise<PlaceBidResult>;
   markNotificationRead: (id: string) => void;
@@ -2544,17 +2544,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const removeListing = useCallback(
-    (productId: string): ActionResult => {
+    async (productId: string): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
-      const product = current.products.find((item) => item.id === productId);
+      const product = current.products.find(
+        (item) => item.id === productId || item.serverId === productId,
+      );
       if (!activeUser || !product) return { ok: false, error: "Listing not found." };
       if (product.sellerId !== activeUser.id && activeUser.role !== "admin") {
         return { ok: false, error: "Not your listing." };
       }
-      const next = clone(current);
-      const target = next.products.find((item) => item.id === productId)!;
-      target.status = "removed";
+
+      const remoteId = remoteProductId(product);
+      if (remoteId) {
+        const { error } = await supabase.rpc("seller_set_listing_status", {
+          p_product_id: remoteId,
+          p_status: "removed",
+        });
+        if (error) return { ok: false, error: error.message };
+      }
+
+      const next = clone(dbRef.current);
+      const target = next.products.find(
+        (item) => item.id === product.id || item.serverId === productId,
+      );
+      if (target) target.status = "removed";
       commit(next);
       return { ok: true };
     },
@@ -2562,14 +2576,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const toggleListingAvailability = useCallback(
-    (productId: string): ActionResult => {
+    async (productId: string): Promise<ActionResult> => {
       const current = dbRef.current;
-      const product = current.products.find((item) => item.id === productId);
-      if (!product) return { ok: false, error: "Listing not found." };
-      if (product.sellerId !== current.sessionUserId) return { ok: false, error: "Not your listing." };
-      const next = clone(current);
-      const target = next.products.find((item) => item.id === productId)!;
-      target.status = target.status === "active" ? "draft" : "active";
+      const activeUser = current.users.find((item) => item.id === current.sessionUserId);
+      const product = current.products.find(
+        (item) => item.id === productId || item.serverId === productId,
+      );
+      if (!activeUser || !product) return { ok: false, error: "Listing not found." };
+      if (product.sellerId !== activeUser.id && activeUser.role !== "admin") {
+        return { ok: false, error: "Not your listing." };
+      }
+
+      const nextStatus: ProductStatus = product.status === "active" ? "draft" : "active";
+      const remoteId = remoteProductId(product);
+      if (remoteId) {
+        const { error } = await supabase.rpc("seller_set_listing_status", {
+          p_product_id: remoteId,
+          p_status: nextStatus,
+        });
+        if (error) return { ok: false, error: error.message };
+      }
+
+      const next = clone(dbRef.current);
+      const target = next.products.find(
+        (item) => item.id === product.id || item.serverId === productId,
+      );
+      if (target) target.status = nextStatus;
       commit(next);
       return { ok: true };
     },
