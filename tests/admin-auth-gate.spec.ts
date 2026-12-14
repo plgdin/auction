@@ -12,6 +12,9 @@ test("stale u-admin sessionUserId in localStorage cannot open Admin panel", asyn
     window.localStorage.setItem("lelam-marketplace-v1", JSON.stringify(parsed));
   });
 
+  // Abort Supabase REST calls so we specifically prove loadDatabase() writes null back on boot.
+  await page.route("**/rest/v1/**", (route) => route.abort());
+
   await page.goto("/admin");
   await expect(page.getByRole("heading", { name: "Admin only." })).toBeVisible();
   await expect(page.getByText("The running list.")).toHaveCount(0);

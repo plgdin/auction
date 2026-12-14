@@ -261,7 +261,7 @@ function loadDatabase(): Database {
         }
         // Session state lives in Supabase Auth only; never restore a local sessionUserId.
         const migrated = { ...parsed, sessionUserId: null, settings: { ...seeded.settings, ...parsed.settings } };
-        if (previousVersion < seeded.version) {
+        if (previousVersion < seeded.version || parsed.sessionUserId) {
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
           } catch {
@@ -961,8 +961,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const parsed = JSON.parse(event.newValue) as Database;
         if (parsed.version === 1 || parsed.version === 2 || parsed.version === 3) {
-          dbRef.current = parsed;
-          setDb(parsed);
+          const activeSessionId = dbRef.current.sessionUserId;
+          const activeUser = activeSessionId
+            ? dbRef.current.users.find((u) => u.id === activeSessionId)
+            : undefined;
+          const users =
+            activeUser && !parsed.users.some((u) => u.id === activeUser.id)
+              ? [...parsed.users, activeUser]
+              : parsed.users;
+          const synced: Database = { ...parsed, users, sessionUserId: activeSessionId };
+          dbRef.current = synced;
+          setDb(synced);
         }
       } catch {
         /* ignore malformed cross-tab state */
@@ -1444,8 +1453,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (error) console.warn("[Supabase affiliate attribution]:", error.message);
         });
       }
-      void syncFromSupabase();
-      void syncRemoteCommerce(sessionUser);
+      void syncRemoteCommerce(sessionUser).then(() => syncFromSupabase());
     };
 
     supabase.auth.getSession().then(({ data: { session } }) => {
