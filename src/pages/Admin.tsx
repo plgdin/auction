@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BadgeCheck,
@@ -70,7 +70,12 @@ export function AdminPage() {
   const [deleting, setDeleting] = useState(false);
   const [reviewingId, setReviewingId] = useState("");
   const [auctionBusyId, setAuctionBusyId] = useState("");
-  const [settings, setSettings] = useState(db.settings);
+  const settingsDirtyRef = useRef(false);
+  const [settings, setSettingsState] = useState(db.settings);
+  const setSettings: typeof setSettingsState = (updater) => {
+    settingsDirtyRef.current = true;
+    setSettingsState(updater);
+  };
   const [affiliateForm, setAffiliateForm] = useState({
     name: "",
     email: "",
@@ -131,7 +136,9 @@ export function AdminPage() {
   }, [route.query]);
 
   useEffect(() => {
-    setSettings(db.settings);
+    if (!settingsDirtyRef.current) {
+      setSettingsState(db.settings);
+    }
   }, [db.settings]);
 
   if (!user || user.role !== "admin") {
@@ -458,12 +465,13 @@ export function AdminPage() {
                     const product = db.products.find(
                       (item) => item.id === auction.productId || item.serverId === auction.productId,
                     );
-                    if (!product) return null;
+                    const title = product?.title ?? `Listing #${auction.productId.slice(0, 8)}`;
+                    const image = product?.images?.[0] ?? "/images/denim.jpg";
                     return (
                       <div key={auction.id} className="mini-auction">
-                        <img src={product.images[0]} alt={product.title} />
+                        <img src={image} alt={title} />
                         <div>
-                          <strong>{product.title}</strong>
+                          <strong>{title}</strong>
                           <span>
                             {formatMoney(auction.currentBid ?? auction.startingPrice)} ·{" "}
                             {auction.bidCount} bids
@@ -906,9 +914,10 @@ export function AdminPage() {
                             key={status}
                             type="button"
                             className="text-link"
-                            onClick={() => {
-                              resolveReport(report.id, status);
-                              toast(`Report marked ${status}.`);
+                            onClick={async () => {
+                              const result = await resolveReport(report.id, status);
+                              if (result.ok) toast(`Report marked ${status}.`, "success");
+                              else toast(result.error, "error");
                             }}
                           >
                             {status}
@@ -958,9 +967,13 @@ export function AdminPage() {
                       <select
                         aria-label={`Seller tier for ${account.name}`}
                         value={account.sellerTier || "normal"}
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const tier = e.target.value as "normal" | "verified";
-                          updateSellerTier(account.id, tier);
+                          const result = await updateSellerTier(account.id, tier);
+                          if (!result.ok) {
+                            toast(result.error, "error");
+                            return;
+                          }
                           toast(
                             tier === "verified"
                               ? `Verified ${account.name}. Commission set to 5%, inclusive of GST.`
@@ -980,7 +993,7 @@ export function AdminPage() {
                         }}
                       >
                         <option value="normal">Normal Seller (10%)</option>
-                        <option value="verified">Verified seller (10% commission)</option>
+                        <option value="verified">Verified seller (5% commission)</option>
                       </select>
                     ) : (
                       <span>—</span>
@@ -992,9 +1005,13 @@ export function AdminPage() {
                       <button
                         type="button"
                         className="text-link danger"
-                        onClick={() => {
-                          setUserBlocked(account.id, !account.blocked);
-                          toast(account.blocked ? "User unblocked." : "User blocked.");
+                        onClick={async () => {
+                          const result = await setUserBlocked(account.id, !account.blocked);
+                          if (result.ok) {
+                            toast(account.blocked ? "User unblocked." : "User blocked.", "success");
+                          } else {
+                            toast(result.error, "error");
+                          }
                         }}
                       >
                         <Ban size={13} /> {account.blocked ? "Unblock" : "Block"}
@@ -1034,15 +1051,18 @@ export function AdminPage() {
                     const product = db.products.find(
                       (item) => item.id === auction.productId || item.serverId === auction.productId,
                     );
-                    if (!product) return null;
+                    const seller = db.users.find((item) => item.id === auction.sellerId);
+                    const title = product?.title ?? `Listing #${auction.productId.slice(0, 8)}`;
+                    const image = product?.images?.[0] ?? "/images/denim.jpg";
+                    const sellerName = product?.sellerName ?? seller?.name ?? "Seller";
                     return (
                       <article key={auction.id} className="seller-auction">
-                        <img src={product.images[0]} alt={product.title} />
+                        <img src={image} alt={title} />
                         <div className="seller-auction-info">
                           <div>
-                            <strong>{product.title}</strong>
+                            <strong>{title}</strong>
                             <span>
-                              {product.sellerName} · asking {formatMoney(auction.askingPrice)}
+                              {sellerName} · asking {formatMoney(auction.askingPrice)}
                             </span>
                           </div>
                           <div className="seller-auction-stats">
@@ -1923,8 +1943,12 @@ export function AdminPage() {
               onSubmit={async (event) => {
                 event.preventDefault();
                 const result = await updateSettings(settings);
-                if (result.ok) toast("Settings saved.", "success");
-                else toast(result.error, "error");
+                if (result.ok) {
+                  settingsDirtyRef.current = false;
+                  toast("Settings saved.", "success");
+                } else {
+                  toast(result.error, "error");
+                }
               }}
             >
               <div className="settings-grid">
@@ -2159,7 +2183,8 @@ export function AdminPage() {
                   type="button"
                   className="button button-ghost"
                   onClick={() => {
-                    setSettings(db.settings);
+                    settingsDirtyRef.current = false;
+                    setSettingsState(db.settings);
                     toast("Changes reset.");
                   }}
                 >

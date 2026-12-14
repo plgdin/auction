@@ -467,8 +467,8 @@ export function ProductDetailPage() {
               <button
                 type="button"
                 className="button button-olive"
-                onClick={() => {
-                  const result = reportProduct(product.id, reportReason, reportDetails);
+                onClick={async () => {
+                  const result = await reportProduct(product.id, reportReason, reportDetails);
                   if (result.ok) {
                     toast("Report sent to the admin team.", "success");
                     setReportOpen(false);

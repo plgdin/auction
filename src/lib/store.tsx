@@ -201,6 +201,35 @@ function clone(db: Database): Database {
   return structuredClone(db);
 }
 
+function mapProfileToUser(profile: any, existing?: User): User {
+  const email = (profile.email ?? existing?.email ?? "").toLowerCase();
+  const role: User["role"] =
+    profile.role && ["admin", "client", "buyer", "seller"].includes(profile.role)
+      ? (profile.role as User["role"])
+      : "client";
+  return {
+    id: profile.id,
+    name: profile.full_name || existing?.name || (email ? email.split("@")[0] : "") || "Member",
+    email,
+    password: "",
+    role,
+    isSeller: typeof profile.is_seller === "boolean" ? profile.is_seller : (existing?.isSeller ?? true),
+    sellerTier:
+      profile.seller_tier === "normal" || profile.seller_tier === "verified"
+        ? profile.seller_tier
+        : (existing?.sellerTier ?? "normal"),
+    phone: profile.phone ?? existing?.phone,
+    avatar: profile.avatar_url ?? existing?.avatar,
+    bio: existing?.bio,
+    location: existing?.location,
+    auctionConsent: existing?.auctionConsent,
+    blocked: Boolean(profile.is_blocked),
+    referredBy: existing?.referredBy,
+    addresses: existing?.addresses ?? [],
+    joinedAt: profile.created_at ?? existing?.joinedAt ?? nowIso(),
+  };
+}
+
 function loadDatabase(): Database {
   const seeded = createSeedDatabase();
   try {
@@ -229,11 +258,9 @@ function loadDatabase(): Database {
               if (!u.sellerTier) u.sellerTier = "normal";
             }
           }
-          if (parsed.sessionUserId === "u-buyer" || parsed.sessionUserId === "u-seller") {
-            parsed.sessionUserId = null;
-          }
         }
-        const migrated = { ...parsed, settings: { ...seeded.settings, ...parsed.settings } };
+        // Session state lives in Supabase Auth only; never restore a local sessionUserId.
+        const migrated = { ...parsed, sessionUserId: null, settings: { ...seeded.settings, ...parsed.settings } };
         if (previousVersion < seeded.version) {
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
@@ -247,12 +274,13 @@ function loadDatabase(): Database {
   } catch {
     /* fall through to a clean seed */
   }
+  const cleanSeed = { ...seeded, sessionUserId: null };
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanSeed));
   } catch {
     /* private mode */
   }
-  return seeded;
+  return cleanSeed;
 }
 
 function nowIso() {
@@ -807,7 +835,7 @@ interface StoreValue {
   updateListing: (productId: string, patch: Partial<ListingInput> & { status?: ProductStatus }) => Promise<ActionResult>;
   removeListing: (productId: string) => ActionResult;
   toggleListingAvailability: (productId: string) => ActionResult;
-  reportProduct: (productId: string, reason: string, details?: string) => ActionResult;
+  reportProduct: (productId: string, reason: string, details?: string) => Promise<ActionResult>;
   placeBid: (auctionId: string, amount: number) => Promise<PlaceBidResult>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
@@ -818,8 +846,8 @@ interface StoreValue {
   approveProduct: (productId: string) => Promise<ActionResult>;
   rejectProduct: (productId: string, reason: string) => Promise<ActionResult>;
   adminDeleteProduct: (productId: string) => Promise<ActionResult>;
-  setUserBlocked: (userId: string, blocked: boolean) => void;
-  updateSellerTier: (userId: string, tier: SellerTier) => ActionResult;
+  setUserBlocked: (userId: string, blocked: boolean) => Promise<ActionResult>;
+  updateSellerTier: (userId: string, tier: SellerTier) => Promise<ActionResult>;
   updateSettings: (patch: Partial<PlatformSettings>) => Promise<ActionResult>;
   generateAuctions: () => Promise<ActionResult>;
   scheduleAuction: (productId: string, startsAt: string, durationMinutes?: number) => Promise<ActionResult>;
@@ -827,7 +855,7 @@ interface StoreValue {
   endAuctionNow: (auctionId: string) => Promise<ActionResult>;
   cancelAuction: (auctionId: string, reason: string) => Promise<ActionResult>;
   markSettlementPaid: (settlementId: string) => Promise<ActionResult>;
-  resolveReport: (reportId: string, status: Report["status"]) => void;
+  resolveReport: (reportId: string, status: Report["status"]) => Promise<ActionResult>;
   createAffiliate: (input: {
     name: string;
     email?: string;
@@ -868,7 +896,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     dbRef.current = next;
     setDb(next);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      // Never persist sessionUserId locally; Supabase Auth is the sole session source.
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, sessionUserId: null }));
     } catch {
       /* storage can be full when photos are attached */
     }
@@ -1012,13 +1041,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const authUser = auth.data.user;
       const localUser = authUser
-        ? next.users.find((item) => item.email.toLowerCase() === authUser.email?.toLowerCase())
+        ? next.users.find((item) => item.id === authUser.id)
         : undefined;
 
       const resolveLocalUserId = (serverUserId: string) => {
-        if (authUser && serverUserId === authUser.id && localUser) return localUser.id;
+        if (next.users.some((item) => item.id === serverUserId)) return serverUserId;
         const profile = profiles?.find((item: any) => item.id === serverUserId);
-        return next.users.find((item) => item.email.toLowerCase() === profile?.email?.toLowerCase())?.id ?? serverUserId;
+        const emailMatch = profile?.email
+          ? next.users.find((item) => item.email.toLowerCase() === profile.email.toLowerCase())
+          : undefined;
+        return emailMatch && UUID_RE.test(emailMatch.id) ? emailMatch.id : serverUserId;
       };
 
       const liveProducts: Product[] = rows.map((r: any) => ({
@@ -1128,25 +1160,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const syncRemoteCommerce = useCallback(async (authUser: any) => {
     try {
-      const [{ data: orderRows }, { data: settlementRows }, { data: profiles }] = await Promise.all([
+      const [{ data: orderRows }, { data: settlementRows }, { data: profiles }, { data: reportRows }] = await Promise.all([
         supabase.from("orders").select("*, order_items(*)").order("created_at", { ascending: false }),
         supabase.from("seller_settlements").select("*").order("created_at", { ascending: false }),
-        supabase.from("profiles").select("id,email,full_name,role"),
+        supabase
+          .from("profiles")
+          .select("id,email,full_name,role,is_seller,seller_tier,is_blocked,phone,avatar_url,created_at")
+          .order("created_at", { ascending: false }),
+        supabase.from("product_reports").select("*").order("created_at", { ascending: false }),
       ]);
       const next = clone(dbRef.current);
-      const localUser = next.users.find((item) => item.email.toLowerCase() === authUser.email?.toLowerCase());
-      const myProfile = profiles?.find((p: any) => p.id === authUser.id || p.email?.toLowerCase() === authUser.email?.toLowerCase());
-      if (localUser) {
-        if (myProfile?.role && ["admin", "client", "buyer", "seller"].includes(myProfile.role)) {
-          localUser.role = myProfile.role as any;
-        } else if (myProfile) {
-          localUser.role = "client";
-        }
+      const myProfile = profiles?.find((p: any) => p.id === authUser.id);
+      const existingById = new Map(next.users.map((u) => [u.id, u]));
+      const existingByEmail = new Map(next.users.map((u) => [u.email.toLowerCase(), u]));
+      if (myProfile?.role === "admin" && profiles?.length) {
+        next.users = profiles.map((p: any) =>
+          mapProfileToUser(p, existingById.get(p.id) ?? existingByEmail.get((p.email ?? "").toLowerCase())),
+        );
+      } else if (myProfile) {
+        const prev = existingById.get(myProfile.id) ?? existingByEmail.get((myProfile.email ?? "").toLowerCase());
+        const mapped = mapProfileToUser(myProfile, prev);
+        next.users = [
+          ...next.users.filter((u) => u.id !== myProfile.id && u.id !== prev?.id),
+          mapped,
+        ];
       }
+      const localUser = next.users.find((item) => item.id === authUser.id);
+      if (localUser) next.sessionUserId = localUser.id;
       const localId = (id: string) => {
-        if (id === authUser.id && localUser) return localUser.id;
+        if (next.users.some((item) => item.id === id)) return id;
         const profile = profiles?.find((item: any) => item.id === id);
-        return next.users.find((item) => item.email.toLowerCase() === profile?.email?.toLowerCase())?.id ?? id;
+        return profile?.id ?? id;
       };
       if (orderRows) {
         const remoteOrders = orderRows.map((row: any) => {
@@ -1217,6 +1261,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }));
         const remoteIds = new Set(remoteSettlements.map((item: any) => item.id));
         next.settlements = [...remoteSettlements, ...next.settlements.filter((item) => !remoteIds.has(item.id) && item.id.startsWith("s-"))];
+      }
+
+      if (reportRows) {
+        next.reports = reportRows.map((row: any) => ({
+          id: row.id,
+          productId: row.product_id,
+          reporterId: localId(row.reporter_id),
+          reason: row.reason,
+          details: row.details ?? undefined,
+          status: row.status,
+          createdAt: row.created_at,
+        }));
       }
 
       const { data: dashboard } = await supabase.rpc("affiliate_dashboard");
@@ -1325,23 +1381,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const email = sessionUser.email?.toLowerCase();
       if (!email) return;
       const next = clone(current);
-      let existing = next.users.find((u) => u.email.toLowerCase() === email);
+      let existing = next.users.find((u) => u.id === sessionUser.id);
+      if (!existing) {
+        const legacy = next.users.find((u) => u.email.toLowerCase() === email && !UUID_RE.test(u.id));
+        if (legacy) {
+          legacy.id = sessionUser.id;
+          // Never trust a local seed admin role before checking profiles under RLS.
+          if (legacy.role === "admin") legacy.role = "client";
+          existing = legacy;
+        }
+      }
 
       if (!existing) {
         const name =
           sessionUser.user_metadata?.full_name ||
           sessionUser.user_metadata?.name ||
           email.split("@")[0] ||
-          "Google User";
+          "Member";
         existing = {
-          id: sessionUser.id || uid("u"),
+          id: sessionUser.id,
           name,
           email,
           password: "",
           role: "client",
           isSeller: true,
+          sellerTier: "normal",
+          phone: sessionUser.phone ?? undefined,
+          avatar: sessionUser.user_metadata?.avatar_url ?? undefined,
           addresses: [],
-          joinedAt: nowIso(),
+          joinedAt: sessionUser.created_at ?? nowIso(),
           auctionConsent: true,
           location: "Trivandrum, Kerala",
         };
@@ -1355,20 +1423,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       void supabase
         .from("profiles")
-        .select("role")
+        .select("id,email,full_name,role,is_seller,seller_tier,is_blocked,phone,avatar_url,created_at")
         .eq("id", sessionUser.id)
         .single()
-        .then(({ data }) => {
-          const resolvedRole =
-            data?.role && ["admin", "client", "buyer", "seller"].includes(data.role)
-              ? data.role
-              : "client";
+        .then(({ data: profile }) => {
+          if (!profile) return;
           const fresh = clone(dbRef.current);
-          const u = fresh.users.find((user) => user.email.toLowerCase() === email);
-          if (u && u.role !== resolvedRole) {
-            u.role = resolvedRole as any;
-            commit(fresh);
+          const idx = fresh.users.findIndex((u) => u.id === sessionUser.id);
+          if (idx >= 0) {
+            fresh.users[idx] = mapProfileToUser(profile, fresh.users[idx]);
+          } else {
+            fresh.users.push(mapProfileToUser(profile));
           }
+          fresh.sessionUserId = sessionUser.id;
+          commit(fresh);
         });
       const referralCode = getStoredRef();
       if (referralCode) {
@@ -2501,32 +2569,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const reportProduct = useCallback(
-    (productId: string, reason: string, details?: string): ActionResult => {
+    async (productId: string, reason: string, details?: string): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       if (!activeUser) return { ok: false, error: "Sign in to report a listing." };
       if (!reason.trim()) return { ok: false, error: "Choose a reason." };
-      const next = clone(current);
-      const report: Report = {
-        id: uid("rep"),
-        productId,
-        reporterId: activeUser.id,
-        reason,
-        details: details?.trim() || undefined,
-        status: "open",
-        createdAt: nowIso(),
-      };
-      next.reports.unshift(report);
-      for (const admin of next.users.filter((candidate) => candidate.role === "admin")) {
-        pushNotification(
-          next,
-          admin.id,
-          "report_created",
-          "New listing report",
-          `A buyer reported a listing: ${reason}.`,
-          "/admin?tab=reports",
-        );
+
+      const product = current.products.find((item) => item.id === productId || item.serverId === productId);
+      const remoteProdId = product ? remoteProductId(product) : (UUID_RE.test(productId) ? productId : null);
+      if (!remoteProdId) return { ok: false, error: "Demo listings cannot be reported." };
+
+      const { data: authData } = await supabase.auth.getUser();
+      if (!authData.user) return { ok: false, error: "Sign in to report a listing." };
+
+      const { data: inserted, error } = await supabase
+        .from("product_reports")
+        .insert({
+          product_id: remoteProdId,
+          reporter_id: authData.user.id,
+          reason: reason.trim(),
+          details: details?.trim() || null,
+        })
+        .select("*")
+        .single();
+      if (error || !inserted) {
+        return { ok: false, error: error?.message || "Could not submit report." };
       }
+
+      const next = clone(dbRef.current);
+      next.reports.unshift({
+        id: inserted.id,
+        productId: inserted.product_id,
+        reporterId: inserted.reporter_id,
+        reason: inserted.reason,
+        details: inserted.details ?? undefined,
+        status: inserted.status,
+        createdAt: inserted.created_at,
+      });
       commit(next);
       return { ok: true };
     },
@@ -2741,20 +2820,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const product = current.products.find((item) => item.id === productId);
       if (!product) return { ok: false, error: "Listing not found." };
 
-      // The server owns the real status: mark it live there first, otherwise the
-      // listing drops back into the review queue on the next refresh.
+      // The server owns the real status: reject demo listings instead of faking local edits.
       const remoteId = remoteProductId(product);
-      if (remoteId) {
-        const { error } = await supabase.rpc("admin_review_product", {
-          p_product_id: remoteId,
-          p_approve: true,
-        });
-        if (error) {
-          return {
-            ok: false,
-            error: reviewErrorMessage(error.message, "Could not approve the listing."),
-          };
-        }
+      if (!remoteId) {
+        return { ok: false, error: "Demo listings cannot be modified on the server." };
+      }
+      const { error } = await supabase.rpc("admin_review_product", {
+        p_product_id: remoteId,
+        p_approve: true,
+      });
+      if (error) {
+        return {
+          ok: false,
+          error: reviewErrorMessage(error.message, "Could not approve the listing."),
+        };
       }
 
       const next = clone(dbRef.current);
@@ -2796,18 +2875,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!product) return { ok: false, error: "Listing not found." };
 
       const remoteId = remoteProductId(product);
-      if (remoteId) {
-        const { error } = await supabase.rpc("admin_review_product", {
-          p_product_id: remoteId,
-          p_approve: false,
-          p_reason: reason,
-        });
-        if (error) {
-          return {
-            ok: false,
-            error: reviewErrorMessage(error.message, "Could not reject the listing."),
-          };
-        }
+      if (!remoteId) {
+        return { ok: false, error: "Demo listings cannot be modified on the server." };
+      }
+      const { error } = await supabase.rpc("admin_review_product", {
+        p_product_id: remoteId,
+        p_approve: false,
+        p_reason: reason,
+      });
+      if (error) {
+        return {
+          ok: false,
+          error: reviewErrorMessage(error.message, "Could not reject the listing."),
+        };
       }
 
       const next = clone(dbRef.current);
@@ -2848,19 +2928,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const product = current.products.find((item) => item.id === productId);
       if (!product) return { ok: false, error: "Listing not found." };
 
-      // Server-backed listings have UUID ids. Seed rows (prod-…) only exist in
-      // the browser catalog, so there is nothing remote to delete for those.
       const remoteId = product.serverId ?? productId;
-      if (UUID_RE.test(remoteId)) {
-        const { error } = await supabase.rpc("admin_delete_product", { p_product_id: remoteId });
-        if (error) {
-          return {
-            ok: false,
-            error: /find the function|does not exist/i.test(error.message)
-              ? "Delete function is not installed yet. Run the latest Supabase migration."
-              : error.message || "Could not delete the listing.",
-          };
-        }
+      if (!UUID_RE.test(remoteId)) {
+        return { ok: false, error: "Demo listings cannot be deleted from the server." };
+      }
+      const { error } = await supabase.rpc("admin_delete_product", { p_product_id: remoteId });
+      if (error) {
+        return {
+          ok: false,
+          error: /find the function|does not exist/i.test(error.message)
+            ? "Delete function is not installed yet. Run the latest Supabase migration."
+            : error.message || "Could not delete the listing.",
+        };
       }
 
       const next = clone(dbRef.current);
@@ -2909,12 +2988,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const setUserBlocked = useCallback(
-    (userId: string, blocked: boolean) => {
+    async (userId: string, blocked: boolean): Promise<ActionResult> => {
+      const current = dbRef.current;
+      const active = current.users.find((u) => u.id === current.sessionUserId);
+      if (active?.role !== "admin") return { ok: false, error: "Admin access required." };
+      if (!UUID_RE.test(userId)) {
+        return { ok: false, error: "Only registered server accounts can be blocked." };
+      }
+      const target = current.users.find((item) => item.id === userId);
+      if (!target) return { ok: false, error: "User not found." };
+
+      const { error } = await supabase.rpc("admin_set_user_blocked", {
+        p_user_id: userId,
+        p_blocked: blocked,
+      });
+      if (error) return { ok: false, error: error.message };
+
       const next = clone(dbRef.current);
-      const target = next.users.find((item) => item.id === userId);
-      if (!target) return;
-      target.blocked = blocked;
-      void Promise.resolve(supabase.rpc("admin_set_user_blocked", { p_user_id: userId, p_blocked: blocked })).catch((err: any) => console.warn("[Supabase admin_set_user_blocked]:", err?.message));
+      const updated = next.users.find((item) => item.id === userId);
+      if (updated) updated.blocked = blocked;
       next.auditLogs.unshift({
         id: uid("al"),
         actorId: next.sessionUserId ?? "",
@@ -2925,19 +3017,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         createdAt: nowIso(),
       });
       commit(next);
+      return { ok: true };
     },
     [commit],
   );
 
   const updateSellerTier = useCallback(
-    (userId: string, tier: SellerTier): ActionResult => {
-      const next = clone(dbRef.current);
-      const active = next.users.find((u) => u.id === next.sessionUserId);
+    async (userId: string, tier: SellerTier): Promise<ActionResult> => {
+      const current = dbRef.current;
+      const active = current.users.find((u) => u.id === current.sessionUserId);
       if (active?.role !== "admin") return { ok: false, error: "Admin access required." };
-      const target = next.users.find((u) => u.id === userId);
+      if (!UUID_RE.test(userId)) {
+        return { ok: false, error: "Only registered server accounts can update seller tier." };
+      }
+      const target = current.users.find((u) => u.id === userId);
       if (!target) return { ok: false, error: "User not found." };
-      target.sellerTier = tier;
-      void Promise.resolve(supabase.rpc("set_seller_tier", { p_user_id: userId, p_tier: tier })).catch((err: any) => console.warn("[Supabase set_seller_tier]:", err?.message));
+
+      const { error } = await supabase.rpc("set_seller_tier", {
+        p_user_id: userId,
+        p_tier: tier,
+      });
+      if (error) return { ok: false, error: error.message };
+
+      const next = clone(dbRef.current);
+      const updated = next.users.find((u) => u.id === userId);
+      if (updated) updated.sellerTier = tier;
       next.auditLogs.unshift({
         id: uid("al"),
         actorId: next.sessionUserId ?? "",
@@ -2978,14 +3082,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ["returnWindowDays", "return_window_days"],
       ];
 
+      const pSettings: Record<string, unknown> = {};
       for (const [prop, dbKey] of keyMap) {
         if (patch[prop] !== undefined && patch[prop] !== current.settings[prop]) {
-          const { error } = await supabase.rpc("admin_update_setting", {
-            p_key: dbKey,
-            p_value: patch[prop],
-          });
-          if (error) return { ok: false, error: error.message };
+          pSettings[dbKey] = patch[prop];
         }
+      }
+
+      if (Object.keys(pSettings).length > 0) {
+        const { error } = await supabase.rpc("admin_update_settings", {
+          p_settings: pSettings,
+        });
+        if (error) return { ok: false, error: error.message };
       }
 
       const next = clone(dbRef.current);
@@ -3221,12 +3329,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const resolveReport = useCallback(
-    (reportId: string, status: Report["status"]) => {
+    async (reportId: string, status: Report["status"]): Promise<ActionResult> => {
+      const current = dbRef.current;
+      const actor = current.users.find((item) => item.id === current.sessionUserId);
+      if (actor?.role !== "admin") return { ok: false, error: "Admin access required." };
+      if (!UUID_RE.test(reportId)) return { ok: false, error: "Only server reports can be updated." };
+
+      const { error } = await supabase.rpc("admin_resolve_report", {
+        p_report_id: reportId,
+        p_status: status,
+      });
+      if (error) return { ok: false, error: error.message };
+
       const next = clone(dbRef.current);
       const report = next.reports.find((item) => item.id === reportId);
-      if (!report) return;
-      report.status = status;
+      if (report) report.status = status;
       commit(next);
+      return { ok: true };
     },
     [commit],
   );
