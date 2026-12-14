@@ -16,7 +16,7 @@ import type { Order } from "../lib/types";
 
 export function PaymentFailedPage() {
   const route = useRoute();
-  const { db, user, refreshRemoteCommerce, payOrders } = useStore();
+  const { db, user, refreshRemoteCommerce } = useStore();
   const params = useParams();
   const orderId = params.orderId || route.query.get("order") || "";
 
@@ -95,7 +95,7 @@ export function PaymentFailedPage() {
     if (!order) return;
     setRetrying(true);
     try {
-      const res = await payWithRazorpay(
+      await payWithRazorpay(
         {
           ...(order.source === "auction" ? { orderId: order.id } : { checkoutGroupId: order.checkoutGroupId }),
           amountPaise: Math.round(order.total),
@@ -104,13 +104,6 @@ export function PaymentFailedPage() {
         { name: user?.name, email: user?.email, contact: user?.phone },
       );
 
-      // Confirm in Supabase
-      await supabase.rpc("buyer_confirm_order_payment", {
-        p_order_id: order.id,
-        p_payment_id: res.razorpay_payment_id || null,
-      });
-
-      payOrders([order.id]);
       await refreshRemoteCommerce();
       toast("Payment confirmed!", "success");
       navigate(`/order-confirmed/${order.id}`);

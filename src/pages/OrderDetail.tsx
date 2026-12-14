@@ -50,7 +50,6 @@ export function OrderDetailPage() {
     db,
     user,
     refreshRemoteCommerce,
-    payOrders,
     cancelOrder,
     requestReturn,
     addReview,
@@ -506,7 +505,7 @@ export function OrderDetailPage() {
                       return;
                     }
                     try {
-                      const res = await payWithRazorpay(
+                      await payWithRazorpay(
                         {
                           ...(order.source === "auction" ? { orderId: order.id } : { checkoutGroupId: order.checkoutGroupId }),
                           amountPaise: Math.round(order.total),
@@ -515,16 +514,6 @@ export function OrderDetailPage() {
                         { name: user.name, email: user.email, contact: user.phone },
                       );
 
-                      try {
-                        await supabase.rpc("buyer_confirm_order_payment", {
-                          p_order_id: order.id,
-                          p_payment_id: res.razorpay_payment_id || null,
-                        });
-                      } catch {
-                        // fallback
-                      }
-
-                      payOrders([order.id]);
                       await refreshRemoteCommerce();
                       toast("Payment confirmed. Your order is in progress.", "success");
                       navigate(`/order-confirmed/${order.id}`);

@@ -1,8 +1,17 @@
 // Comprehensive Razorpay Gateway Integration & Card Simulation Audit Test
 import crypto from "node:crypto";
+import { config } from "dotenv";
 
-const KEY_ID = "rzp_test_U1YX4201kWQzeo";
-const KEY_SECRET = "LdZq3mXNbBOLSrbmsmPq0fMX";
+config({ path: ".env.local" });
+config();
+
+const KEY_ID = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID;
+const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
+const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+if (!KEY_ID || !KEY_SECRET) {
+  console.error("Missing RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in environment.");
+  process.exit(1);
+}
 const authHeader = "Basic " + Buffer.from(`${KEY_ID}:${KEY_SECRET}`).toString("base64");
 
 console.log("=== 1. TESTING RAZORPAY AUTHENTICATION & ORDER CREATION ===");
@@ -109,18 +118,21 @@ for (const card of testCards) {
 }
 
 console.log("\n=== 4. EDGE FUNCTION DEPLOYMENT STATUS AUDIT ===");
-const liveFuncRes = await fetch("https://siyfrqqjzmhpwkohofgn.supabase.co/functions/v1/razorpay-create-order", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({}),
-});
-
-console.log("  Live Edge Function HTTP Status:", liveFuncRes.status);
-if (liveFuncRes.status === 404) {
-  console.log("  ⚠️ ACTION REQUIRED: Edge function 'razorpay-create-order' is not yet deployed to Supabase.");
-  console.log("  Command to deploy: npx supabase functions deploy razorpay-create-order --project-ref siyfrqqjzmhpwkohofgn");
+if (!SUPABASE_URL) {
+  console.log("  SKIP: Set VITE_SUPABASE_URL or SUPABASE_URL to check Edge Function deployment.");
 } else {
-  console.log("  PASS: Edge function is deployed!");
+  const liveFuncRes = await fetch(`${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/razorpay-create-order`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+
+  console.log("  Live Edge Function HTTP Status:", liveFuncRes.status);
+  if (liveFuncRes.status === 404) {
+    console.log("  ACTION REQUIRED: Edge function 'razorpay-create-order' is not yet deployed to Supabase.");
+  } else {
+    console.log("  PASS: Edge function is deployed!");
+  }
 }
 
 console.log("\nALL VERIFICATIONS COMPLETE.");

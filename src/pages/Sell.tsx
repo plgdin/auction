@@ -264,6 +264,7 @@ export function SellPage() {
   const [images, setImages] = useState<string[]>([]);
   const [imageUrl, setImageUrl] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const formRef = useRef<HTMLDivElement>(null);
   const [showForm, setShowForm] = useState(Boolean(editing) || startNow);
 
@@ -350,8 +351,13 @@ export function SellPage() {
   const addImage = (image: string) => setImages((previous) => (previous.includes(image) ? previous : [...previous, image]));
   const onFiles = (files: FileList | null) => {
     if (!files?.length) return;
+    const remaining = Math.max(0, 6 - images.length);
+    if (!remaining) {
+      toast("You can upload up to 6 photos.", "error");
+      return;
+    }
     setFileBusy(true);
-    const readers = Array.from(files).slice(0, 4).map(
+    const readers = Array.from(files).slice(0, remaining).map(
       (file) => new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
@@ -360,12 +366,13 @@ export function SellPage() {
       }),
     );
     Promise.all(readers)
-      .then((results) => { setImages((previous) => [...previous, ...results].slice(0, 6)); toast("Photos added. They stay in this browser.", "success"); })
+      .then((results) => { setImages((previous) => [...previous, ...results].slice(0, 6)); toast("Photos added.", "success"); })
       .catch(() => toast("Could not read that photo.", "error"))
       .finally(() => setFileBusy(false));
   };
 
-  const submit = () => {
+  const submit = async () => {
+    if (submitting) return;
     const brand = form.brand === "Other" ? form.customBrand.trim() : form.brand.trim();
     const category = form.top;
     const subcategory = form.group === "All" ? (form.sub !== "All" && form.sub !== "Other" ? form.sub : undefined) : (form.sub !== "All" ? form.sub : form.group);
@@ -385,13 +392,28 @@ export function SellPage() {
       allowOffers: form.allowOffers,
       auctionConsent: form.auctionConsent,
     };
-    if (editing) {
-      const result = updateListing(editing.id, input);
-      if (result.ok) { toast("Listing updated.", "success"); navigate(`/product/${editing.id}`); } else toast(result.error, "error");
-      return;
+    setSubmitting(true);
+    try {
+      if (editing) {
+        const result = await updateListing(editing.id, input);
+        if (result.ok) {
+          toast("Listing updated.", "success");
+          navigate(`/product/${editing.id}`);
+        } else {
+          toast(result.error, "error");
+        }
+        return;
+      }
+      const result = await createListing(input);
+      if (result.ok) {
+        toast("Listing created.", "success");
+        navigate(`/product/${result.productId}`);
+      } else {
+        toast(result.error, "error");
+      }
+    } finally {
+      setSubmitting(false);
     }
-    const result = createListing(input);
-    if (result.ok) { toast("Listing created.", "success"); navigate(`/product/${result.productId}`); } else toast(result.error, "error");
   };
 
   // Promo / landing section first (not the form). CTA right at top.
@@ -559,12 +581,12 @@ export function SellPage() {
             <Field
               label="You receive"
               hint={
-                sellerCommissionPercent(user?.sellerTier) === 5
+                sellerCommissionPercent(user?.sellerTier, db.settings) === 5
                   ? "5% verified seller commission, GST included — sell for ₹1,000 and you receive ₹950."
                   : "10% seller commission, GST included — sell for ₹1,000 and you receive ₹900."
               }
             >
-              <div className="sell-payout">{formatMoney(sellerNetPayout(Math.round((Number(form.price) || 0) * 100), user?.sellerTier))}</div>
+              <div className="sell-payout">{formatMoney(sellerNetPayout(Math.round((Number(form.price) || 0) * 100), user?.sellerTier, db.settings))}</div>
             </Field>
           </div>
           <div className="sell-options">
@@ -588,7 +610,9 @@ export function SellPage() {
               <li><strong>You get paid</strong><span>Your payout appears in the seller dashboard.</span></li>
             </ol>
           </div>
-          <button type="button" className="button button-olive summary-cta" onClick={submit}>{editing ? "Save changes" : "Publish listing"} <ArrowUpRight size={15} /></button>
+          <button type="button" className="button button-olive summary-cta" disabled={submitting || fileBusy} onClick={() => void submit()}>
+            {submitting ? (editing ? "Saving…" : "Publishing…") : (editing ? "Save changes" : "Publish listing")} <ArrowUpRight size={15} />
+          </button>
           <Link href="/seller" className="button button-ghost summary-cta">Seller dashboard</Link>
         </div>
         <div className="sell-tips"><h3><Info size={14} /> Good to know</h3><ul><li>Every piece is one seller&apos;s own item.</li><li>We handle shipping & delivery for you.</li><li>Auctions are optional and only run if you opt in. Auction sales are final — no buyer cancellations or returns unless the item is genuinely not as described.</li><li>Offers are private. No public bidding on normal listings.</li></ul><div className="sell-trust"><ShieldCheck size={15} /> Payout lands after the 3-day return-request window</div></div>

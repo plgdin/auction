@@ -31,13 +31,20 @@ export function AuctionDetailPage() {
   const [acceptedAuctionTerms, setAcceptedAuctionTerms] = useState(false);
   const [showWinnerPayment, setShowWinnerPayment] = useState(false);
 
-  const product = auction ? db.products.find((item) => item.id === auction.productId) : undefined;
+  const product = auction
+    ? db.products.find((item) => item.id === auction.productId || item.serverId === auction.productId)
+    : undefined;
   const winnerOrder = auction?.orderId ? db.orders.find((item) => item.id === auction.orderId) : undefined;
 
+  const effectiveIncrement = auction
+    ? Math.max(auction.minIncrement, db.settings.auctionMinIncrement)
+    : 0;
   const minimum = useMemo(() => {
     if (!auction) return 0;
-    return (auction.currentBid ?? auction.startingPrice - auction.minIncrement) + auction.minIncrement;
-  }, [auction]);
+    return auction.currentBid != null
+      ? auction.currentBid + effectiveIncrement
+      : auction.startingPrice;
+  }, [auction, effectiveIncrement]);
 
   useEffect(() => {
     setBidRupees("");
@@ -239,11 +246,11 @@ export function AuctionDetailPage() {
                   />
                   <span className="field-hint">
                     Minimum next bid {formatMoney(minimum)} · increment{" "}
-                    {formatMoney(auction.minIncrement)}
+                    {formatMoney(effectiveIncrement)}
                   </span>
                 </label>
                 <div className="auction-bid-presets">
-                  {[minimum, minimum + auction.minIncrement, minimum + auction.minIncrement * 2].map(
+                  {[minimum, minimum + effectiveIncrement, minimum + effectiveIncrement * 2].map(
                     (amount) => (
                       <button
                         key={amount}

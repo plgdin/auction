@@ -296,10 +296,3 @@ export const SHOE_SIZES = [
   "UK 3","UK 4","UK 5","UK 6","UK 7","UK 8","UK 9","UK 10","UK 11","UK 12","UK 13",
   "US 4","US 5","US 6","US 7","US 8","US 9","US 10","US 11","US 12","US 13",
 ];
-
-export const CATEGORY_TILES = [
-  { name: "Women", label: "Clothing & more", image: "/images/denim.jpg" },
-  { name: "Electronics", label: "Tech, tested", image: "/images/editorial.jpg" },
-  { name: "Home", label: "For your place", image: "/images/detail.jpg" },
-  { name: "Sports", label: "Gear up", image: "/images/bag.jpg" },
-];

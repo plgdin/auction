@@ -10,22 +10,51 @@ import { useStore } from "../lib/store";
 export function AuctionsPage() {
   const { db } = useStore();
   const route = useRoute();
-  const [tab, setTab] = useState(route.query.get("tab") || "live");
+  const urlTab = route.query.get("tab");
+  const [tab, setTab] = useState(urlTab || "live");
+  const [userPickedTab, setUserPickedTab] = useState(Boolean(urlTab));
 
   useEffect(() => {
-    setTab(route.query.get("tab") || "live");
-  }, [route.query]);
+    if (urlTab) {
+      setTab(urlTab);
+      setUserPickedTab(true);
+    } else {
+      setUserPickedTab(false);
+    }
+  }, [urlTab]);
 
-  const live = db.auctions.filter((auction) => auction.status === "live");
+  const findProduct = (productId: string) =>
+    db.products.find((item) => item.id === productId || item.serverId === productId);
+
+  const live = db.auctions
+    .filter((auction) => auction.status === "live")
+    .map((auction) => ({ auction, product: findProduct(auction.productId) }))
+    .filter((entry): entry is { auction: typeof entry.auction; product: NonNullable<typeof entry.product> } =>
+      Boolean(entry.product),
+    );
   const upcoming = db.auctions
     .filter((auction) => auction.status === "scheduled")
-    .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime());
+    .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime())
+    .map((auction) => ({ auction, product: findProduct(auction.productId) }))
+    .filter((entry): entry is { auction: typeof entry.auction; product: NonNullable<typeof entry.product> } =>
+      Boolean(entry.product),
+    );
   const completed = db.auctions
     .filter((auction) => auction.status === "completed" || auction.status === "cancelled")
-    .sort((a, b) => new Date(b.endsAt).getTime() - new Date(a.endsAt).getTime());
+    .sort((a, b) => new Date(b.endsAt).getTime() - new Date(a.endsAt).getTime())
+    .map((auction) => ({ auction, product: findProduct(auction.productId) }))
+    .filter((entry): entry is { auction: typeof entry.auction; product: NonNullable<typeof entry.product> } =>
+      Boolean(entry.product),
+    );
+
+  useEffect(() => {
+    if (!urlTab && !userPickedTab && live.length === 0 && upcoming.length > 0 && tab !== "upcoming") {
+      setTab("upcoming");
+    }
+  }, [live.length, tab, upcoming.length, urlTab, userPickedTab]);
 
   const source = tab === "live" ? live : tab === "upcoming" ? upcoming : completed;
-  const totalBids = live.reduce((total, auction) => total + auction.bidCount, 0);
+  const totalBids = live.reduce((total, { auction }) => total + auction.bidCount, 0);
 
   return (
     <main className="page-shell auctions-page">
@@ -75,6 +104,7 @@ export function AuctionsPage() {
           ]}
           active={tab}
           onChange={(next) => {
+            setUserPickedTab(true);
             setTab(next);
             navigate(`/auctions?tab=${next}`);
           }}
@@ -82,12 +112,9 @@ export function AuctionsPage() {
 
         {source.length ? (
           <div className="auction-grid auctions-grid">
-            {source.map((auction) => {
-              const product = db.products.find((item) => item.id === auction.productId);
-              return product ? (
-                <AuctionCard key={auction.id} auction={auction} product={product} />
-              ) : null;
-            })}
+            {source.map(({ auction, product }) => (
+              <AuctionCard key={auction.id} auction={auction} product={product} />
+            ))}
           </div>
         ) : (
           <EmptyState
@@ -95,11 +122,13 @@ export function AuctionsPage() {
             title={tab === "live" ? "No auction running right now." : "Nothing here yet."}
             body={
               tab === "live"
-                ? "The marketplace is still open. Shop normally, or check what is coming up next."
+                ? upcoming.length > 0
+                  ? `${upcoming.length} upcoming ${upcoming.length === 1 ? "auction is" : "auctions are"} scheduled.`
+                  : "The marketplace is still open. Shop normally, or check what is coming up next."
                 : "Check back soon. Auctions are scheduled daily from opted-in listings."
             }
-            action="Shop the rail"
-            actionHref="/products"
+            action={tab === "live" && upcoming.length > 0 ? "View upcoming auctions" : "Shop the rail"}
+            actionHref={tab === "live" && upcoming.length > 0 ? "/auctions?tab=upcoming" : "/products"}
           />
         )}
 

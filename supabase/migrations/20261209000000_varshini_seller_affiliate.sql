@@ -67,7 +67,7 @@ begin
     update public.affiliate_accounts
     set user_id = coalesce(user_id, v_profile.id),
         display_name = coalesce(nullif(v_profile.full_name, ''), display_name, 'varshinisprabhu'),
-        contact_email = coalesce(nullif(v_profile.email, ''), contact_email, 'varshinisprabhu@gmail.com'),
+        contact_email = coalesce(nullif(v_profile.email, ''), contact_email),
         kind = 'creator',
         code = 'varshinisprabhu',
         status = 'active',
@@ -79,7 +79,7 @@ begin
   elsif v_existing_by_user.id is not null then
     update public.affiliate_accounts
     set display_name = coalesce(nullif(v_profile.full_name, ''), display_name, 'varshinisprabhu'),
-        contact_email = coalesce(nullif(v_profile.email, ''), contact_email, 'varshinisprabhu@gmail.com'),
+        contact_email = coalesce(nullif(v_profile.email, ''), contact_email),
         kind = 'creator',
         code = 'varshinisprabhu',
         status = 'active',
@@ -102,7 +102,7 @@ begin
     ) values (
       v_profile.id,
       coalesce(nullif(v_profile.full_name, ''), 'varshinisprabhu'),
-      coalesce(nullif(v_profile.email, ''), 'varshinisprabhu@gmail.com'),
+      nullif(v_profile.email, ''),
       'creator',
       'varshinisprabhu',
       'active',

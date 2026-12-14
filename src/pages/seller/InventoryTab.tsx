@@ -23,15 +23,16 @@ export function InventoryTab() {
   const [filter, setFilter] = useState<string>("all");
   const [auctionTarget, setAuctionTarget] = useState<string>("");
   const [auctionStart, setAuctionStart] = useState<string>("");
+  const [auctionBusy, setAuctionBusy] = useState(false);
 
   const myProducts = useMemo(
     () => db.products.filter((product) => product.sellerId === user?.id),
     [db.products, user],
   );
-  const myAuctionFor = (productId: string) =>
+  const myAuctionFor = (productId: string, serverId?: string) =>
     db.auctions.find(
       (auction) =>
-        auction.productId === productId &&
+        (auction.productId === productId || (serverId && auction.productId === serverId)) &&
         auction.sellerId === user?.id &&
         ["scheduled", "live"].includes(auction.status),
     );
@@ -80,7 +81,7 @@ export function InventoryTab() {
       {shown.length ? (
         <div className="inventory-list">
           {shown.map((product) => {
-            const auction = myAuctionFor(product.id);
+            const auction = myAuctionFor(product.id, product.serverId);
             return (
               <article key={product.id} className="inventory-row">
                 <Link href={`/product/${product.id}`} className="inventory-thumb">
@@ -128,9 +129,13 @@ export function InventoryTab() {
                     <button
                       type="button"
                       className="text-link"
-                      onClick={() => {
-                        startAuctionNow(auction.id);
-                        toast("Auction started.", "success");
+                      disabled={auctionBusy}
+                      onClick={async () => {
+                        setAuctionBusy(true);
+                        const result = await startAuctionNow(auction.id);
+                        setAuctionBusy(false);
+                        if (result.ok) toast("Auction started.", "success");
+                        else toast(result.error, "error");
                       }}
                     >
                       Start now
@@ -196,9 +201,11 @@ export function InventoryTab() {
               <button
                 type="button"
                 className="button button-olive"
-                disabled={!auctionStart}
-                onClick={() => {
-                  const result = scheduleAuction(target.id, new Date(auctionStart).toISOString());
+                disabled={!auctionStart || auctionBusy}
+                onClick={async () => {
+                  setAuctionBusy(true);
+                  const result = await scheduleAuction(target.id, new Date(auctionStart).toISOString());
+                  setAuctionBusy(false);
                   if (result.ok) {
                     toast("Auction scheduled. The hall does the rest.", "success");
                     setAuctionTarget("");
@@ -208,7 +215,7 @@ export function InventoryTab() {
                   }
                 }}
               >
-                Lock it in
+                {auctionBusy ? "Locking in…" : "Lock it in"}
               </button>
             </div>
             <p className="fineprint">

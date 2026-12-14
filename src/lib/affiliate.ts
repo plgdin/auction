@@ -9,17 +9,10 @@ const REF_STORAGE_KEY = "lelam-affiliate-ref";
 const CLICK_SESSION_KEY = "lelam-affiliate-clicked";
 
 export const AFFILIATE_WINDOW_DAYS = 30;
-export const EXCLUSIVE_AFFILIATE_CODE = "varshinisprabhu";
 
-/** Checks whether a user is allowed to access the exclusive affiliate dashboard. */
-export function isExclusiveAffiliateUser(
-  user: Pick<User, "email" | "name"> | null | undefined,
-  account?: Pick<AffiliateAccount, "code"> | null,
-): boolean {
-  if (account?.code?.toLowerCase() === EXCLUSIVE_AFFILIATE_CODE) return true;
-  if (!user?.email) return false;
-  const localPart = user.email.trim().toLowerCase().split("@")[0];
-  return localPart === EXCLUSIVE_AFFILIATE_CODE;
+/** Checks whether an affiliate_accounts row permits access to the affiliate dashboard. */
+export function hasAffiliateAccess(account: Pick<AffiliateAccount, "status"> | null | undefined): boolean {
+  return Boolean(account && account.status !== "rejected" && account.status !== "banned");
 }
 
 export function normaliseCode(raw: string | null | undefined): string | null {
@@ -128,16 +121,13 @@ export function accountForUser(
   user: User,
   affiliates: AffiliateAccount[] | undefined,
 ): AffiliateAccount | null {
-  const byUser = (affiliates ?? []).find((account) => account.userId === user.id);
-  if (byUser) return byUser;
-  if (isExclusiveAffiliateUser(user)) {
-    return (
-      (affiliates ?? []).find(
-        (account) => account.code.toLowerCase() === EXCLUSIVE_AFFILIATE_CODE,
-      ) ?? null
-    );
-  }
-  return null;
+  return (
+    (affiliates ?? []).find(
+      (account) =>
+        account.userId === user.id ||
+        (account.email && account.email.toLowerCase() === user.email.toLowerCase()),
+    ) ?? null
+  );
 }
 
 /** Shape used for display before the store has persisted a personal account. */
@@ -149,7 +139,7 @@ export function previewAccount(
     id: `aff-${user.id}`,
     userId: user.id,
     name: user.name,
-    code: isExclusiveAffiliateUser(user) ? EXCLUSIVE_AFFILIATE_CODE : codeForUser(user.id),
+    code: codeForUser(user.id),
     kind: "creator",
     email: user.email,
     commissionRate: (settings.affiliateCommissionPct || 1) / 100,

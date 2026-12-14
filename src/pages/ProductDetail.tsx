@@ -89,7 +89,9 @@ export function ProductDetailPage() {
   }
 
   const auction = db.auctions.find(
-    (entry) => entry.productId === product.id && ["live", "scheduled"].includes(entry.status),
+    (entry) =>
+      (entry.productId === product.id || (product.serverId && entry.productId === product.serverId)) &&
+      ["live", "scheduled"].includes(entry.status),
   );
   const ownListing = user?.id === product.sellerId;
   const available = product.status === "active" && !auction && product.quantity > 0;
