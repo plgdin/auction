@@ -73,14 +73,15 @@ export function SellerDashboardPage() {
     removeListing,
   } = useStore();
   const route = useRoute();
-  const [tab, setTab] = useState(route.query.get("tab") || "overview");
+  const resolveTab = (raw: string | null) => (raw === "inventory" ? "listings" : raw || "overview");
+  const [tab, setTab] = useState(resolveTab(route.query.get("tab")));
   const [shipmentDraft, setShipmentDraft] = useState<Record<string, string>>({});
   const [auctionProduct, setAuctionProduct] = useState("");
   const [auctionStart, setAuctionStart] = useState("");
   const [auctionBusyId, setAuctionBusyId] = useState("");
 
   useEffect(() => {
-    setTab(route.query.get("tab") || "overview");
+    setTab(resolveTab(route.query.get("tab")));
   }, [route.query]);
 
   if (!user) {

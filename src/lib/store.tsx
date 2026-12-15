@@ -1102,7 +1102,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!auctionError && auctionRows) {
         const [{ data: publicBids }, { data: ownBids }] = await Promise.all([
           supabase.from("public_bids").select("*").order("created_at", { ascending: false }),
-          supabase.from("bids").select("id,auction_id,bidder_id,amount_paise,created_at"),
+          authUser
+            ? supabase.from("bids").select("id,auction_id,bidder_id,amount_paise,created_at")
+            : Promise.resolve({ data: [] as any[] }),
         ]);
         next.auctions = auctionRows.map((row: any) => {
           const bids = (publicBids ?? [])
