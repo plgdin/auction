@@ -236,31 +236,44 @@ function loadDatabase(): Database {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Database;
-      if (parsed.version === 1 || parsed.version === 2 || parsed.version === 3) {
+      if (parsed.version >= 1 && parsed.version <= 4) {
         const previousVersion = parsed.version;
-        if (previousVersion < 3) {
-          parsed.settings = {
-            ...parsed.settings,
-            auctionAntiSnipeSeconds: 30,
-            auctionAntiSnipeTriggerSeconds: 30,
-            auctionPaymentDeadlineMinutes: 5,
-          };
-          for (const auction of parsed.auctions ?? []) {
-            if (auction.antiSnipeSeconds === 10) auction.antiSnipeSeconds = 30;
-          }
-          parsed.version = 3;
-        }
-        if (previousVersion <= 2) {
-          // Upgrade all non-admin users to full client tier (buyer & seller)
-          for (const u of parsed.users) {
-            if (u.role !== "admin") {
-              u.isSeller = true;
-              if (!u.sellerTier) u.sellerTier = "normal";
-            }
-          }
-        }
-        // Session state lives in Supabase Auth only; never restore a local sessionUserId.
-        const migrated = { ...parsed, sessionUserId: null, settings: { ...seeded.settings, ...parsed.settings } };
+        const onlyUuidItems = <T extends { id: string }>(items?: T[]): T[] =>
+          (items ?? []).filter((item) => UUID_RE.test(item.id));
+        const strippedSeed = previousVersion < 4;
+        const migrated: Database = {
+          ...seeded,
+          ...parsed,
+          version: 4,
+          sessionUserId: null,
+          settings: { ...seeded.settings, ...parsed.settings },
+          ...(strippedSeed
+            ? {
+                users: onlyUuidItems(parsed.users),
+                products: onlyUuidItems(parsed.products),
+                auctions: onlyUuidItems(parsed.auctions),
+                offers: onlyUuidItems(parsed.offers),
+                orders: onlyUuidItems(parsed.orders),
+                notifications: onlyUuidItems(parsed.notifications),
+                settlements: onlyUuidItems(parsed.settlements),
+                reports: onlyUuidItems(parsed.reports),
+                reviews: onlyUuidItems(parsed.reviews),
+                auditLogs: onlyUuidItems(parsed.auditLogs),
+                favorites: Object.fromEntries(
+                  Object.entries(parsed.favorites ?? { guest: [] }).map(([k, ids]) => [
+                    k,
+                    (ids ?? []).filter((id) => UUID_RE.test(id)),
+                  ]),
+                ),
+                carts: Object.fromEntries(
+                  Object.entries(parsed.carts ?? { guest: [] }).map(([k, lines]) => [
+                    k,
+                    (lines ?? []).filter((line) => UUID_RE.test(line.productId)),
+                  ]),
+                ),
+              }
+            : {}),
+        };
         if (previousVersion < seeded.version || parsed.sessionUserId) {
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
@@ -960,7 +973,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (event.key !== STORAGE_KEY || !event.newValue) return;
       try {
         const parsed = JSON.parse(event.newValue) as Database;
-        if (parsed.version === 1 || parsed.version === 2 || parsed.version === 3) {
+        if (parsed.version >= 1 && parsed.version <= 4) {
           const activeSessionId = dbRef.current.sessionUserId;
           const activeUser = activeSessionId
             ? dbRef.current.users.find((u) => u.id === activeSessionId)
