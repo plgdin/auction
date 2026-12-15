@@ -395,8 +395,8 @@ export function OrderDetailPage() {
                     type="button"
                     className="button button-olive"
                     disabled={!shipmentStatus}
-                    onClick={() => {
-                      const result = advanceShipment(
+                    onClick={async () => {
+                      const result = await advanceShipment(
                         order.id,
                         shipmentStatus as NonNullable<Order["shipment"]>["status"],
                       );
@@ -631,8 +631,11 @@ export function OrderDetailPage() {
                   )}
                   <AddressForm
                     initial={order.address?.id !== "addr-needed" ? order.address : undefined}
-                    onSaved={() => {
-                      const latestAddr = user?.addresses.find((a) => a.isDefault) || user?.addresses[user?.addresses.length - 1];
+                    onSaved={(saved) => {
+                      const latestAddr =
+                        saved ||
+                        user?.addresses.find((a) => a.isDefault) ||
+                        user?.addresses[user?.addresses.length - 1];
                       if (latestAddr) {
                         updateOrderAddress(order.id, latestAddr);
                       }

@@ -44,6 +44,8 @@ export function AdminPage() {
   const {
     db,
     user,
+    refreshCatalog,
+    refreshRemoteCommerce,
     approveProduct,
     rejectProduct,
     adminDeleteProduct,
@@ -70,6 +72,8 @@ export function AdminPage() {
   const [deleting, setDeleting] = useState(false);
   const [reviewingId, setReviewingId] = useState("");
   const [auctionBusyId, setAuctionBusyId] = useState("");
+  const [listingStatusFilter, setListingStatusFilter] = useState("all");
+  const [refreshingListings, setRefreshingListings] = useState(false);
   const settingsDirtyRef = useRef(false);
   const [settings, setSettingsState] = useState(db.settings);
   const setSettings: typeof setSettingsState = (updater) => {
@@ -134,6 +138,13 @@ export function AdminPage() {
   useEffect(() => {
     setTab(route.query.get("tab") || "overview");
   }, [route.query]);
+
+  useEffect(() => {
+    if (user?.role === "admin") {
+      void refreshCatalog();
+      void refreshRemoteCommerce();
+    }
+  }, [user?.role, tab, refreshCatalog, refreshRemoteCommerce]);
 
   useEffect(() => {
     if (!settingsDirtyRef.current) {
@@ -383,7 +394,7 @@ export function AdminPage() {
           tabs={[
             { id: "overview", label: "Overview" },
             { id: "orders", label: "Orders", count: db.orders.length },
-            { id: "listings", label: "Listings", count: pending.length },
+            { id: "listings", label: "Listings", count: db.products.length },
             { id: "reports", label: "Reports", count: reports.length },
             { id: "users", label: "Users", count: db.users.length },
             { id: "auctions", label: "Auctions", count: db.auctions.length },
@@ -401,8 +412,12 @@ export function AdminPage() {
             <div className="dashboard-two-col">
               <section className="panel">
                 <div className="panel-head">
-                  <h2>Review queue</h2>
-                  <span>{pending.length} waiting</span>
+                  <h2>{pending.length ? "Review queue" : "Latest listings"}</h2>
+                  <span>
+                    {pending.length
+                      ? `${pending.length} waiting`
+                      : `${db.products.length} total`}
+                  </span>
                 </div>
                 {pending.length ? (
                   <ul className="attention-list">
@@ -426,8 +441,27 @@ export function AdminPage() {
                       </li>
                     ))}
                   </ul>
+                ) : db.products.length ? (
+                  <ul className="attention-list">
+                    {[...db.products]
+                      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+                      .slice(0, 4)
+                      .map((product) => (
+                        <li key={product.id}>
+                          <img src={product.images[0]} alt={product.title} />
+                          <div>
+                            <strong>{product.title}</strong>
+                            <span>
+                              {product.sellerName} · {formatMoney(product.askingPrice)} ·{" "}
+                              {timeAgo(product.createdAt)}
+                            </span>
+                          </div>
+                          <StatusPill status={product.status} />
+                        </li>
+                      ))}
+                  </ul>
                 ) : (
-                  <p className="panel-empty">Nothing waiting for review.</p>
+                  <p className="panel-empty">No listings yet.</p>
                 )}
               </section>
 
@@ -785,9 +819,43 @@ export function AdminPage() {
               <div className="panel-head">
                 <h2>All listings</h2>
                 <div className="admin-listings-head">
-                  <span>
-                    {db.products.length} item{db.products.length === 1 ? "" : "s"} in the shop
-                  </span>
+                  <select
+                    className="orders-status-select"
+                    value={listingStatusFilter}
+                    onChange={(event) => setListingStatusFilter(event.target.value)}
+                    aria-label="Filter listings by status"
+                  >
+                    <option value="all">All statuses ({db.products.length})</option>
+                    <option value="pending">Pending ({pending.length})</option>
+                    <option value="active">
+                      Active ({db.products.filter((p) => p.status === "active").length})
+                    </option>
+                    <option value="reserved">
+                      Reserved ({db.products.filter((p) => p.status === "reserved").length})
+                    </option>
+                    <option value="sold">
+                      Sold ({db.products.filter((p) => p.status === "sold").length})
+                    </option>
+                    <option value="rejected">
+                      Rejected ({db.products.filter((p) => p.status === "rejected").length})
+                    </option>
+                    <option value="removed">
+                      Removed ({db.products.filter((p) => p.status === "removed").length})
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    className="button button-ghost admin-new-listing"
+                    disabled={refreshingListings}
+                    onClick={async () => {
+                      setRefreshingListings(true);
+                      await Promise.all([refreshCatalog(), refreshRemoteCommerce()]);
+                      setRefreshingListings(false);
+                      toast("Listings synced.", "success");
+                    }}
+                  >
+                    <RotateCw size={14} /> {refreshingListings ? "Syncing…" : "Refresh"}
+                  </button>
                   <Link
                     href="/sell/new?next=%2Fadmin%3Ftab%3Dlistings"
                     className="button button-ghost admin-new-listing"
@@ -796,48 +864,63 @@ export function AdminPage() {
                   </Link>
                 </div>
               </div>
-              {db.products.length ? (
-                <div className="listing-table admin-delete-table">
-                  <div className="table-head">
-                    <span>Item</span>
-                    <span>Seller</span>
-                    <span>Price</span>
-                    <span>Status</span>
-                    <span>Action</span>
-                  </div>
-                  {db.products.map((product) => (
-                    <div key={product.id} className="table-row">
-                      <div className="table-product">
-                        <img src={product.images[0]} alt={product.title} />
-                        <div>
-                          <strong>{product.title}</strong>
-                          <span>
-                            {product.category} · listed {timeAgo(product.createdAt)}
-                          </span>
+              {(() => {
+                const filteredProducts = [...db.products]
+                  .filter((p) => listingStatusFilter === "all" || p.status === listingStatusFilter)
+                  .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+                return filteredProducts.length ? (
+                  <div className="listing-table admin-delete-table">
+                    <div className="table-head">
+                      <span>Item</span>
+                      <span>Seller</span>
+                      <span>Price</span>
+                      <span>Status</span>
+                      <span>Action</span>
+                    </div>
+                    {filteredProducts.map((product) => (
+                      <div key={product.id} className="table-row">
+                        <div className="table-product">
+                          <img src={product.images[0]} alt={product.title} />
+                          <div>
+                            <strong>{product.title}</strong>
+                            <span>
+                              {product.category} · listed {timeAgo(product.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="admin-delete-seller">{product.sellerName}</span>
+                        <strong>{formatMoney(product.askingPrice)}</strong>
+                        <StatusPill status={product.status} />
+                        <div className="table-actions admin-delete-actions">
+                          {product.status === "pending" && (
+                            <button
+                              type="button"
+                              className="text-link"
+                              disabled={reviewingId === product.id}
+                              onClick={() => void handleApprove(product.id)}
+                            >
+                              Approve
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="button button-danger-ghost admin-delete-button"
+                            onClick={() => setDeleteId(product.id)}
+                          >
+                            <Trash2 size={14} /> Delete
+                          </button>
                         </div>
                       </div>
-                      <span className="admin-delete-seller">{product.sellerName}</span>
-                      <strong>{formatMoney(product.askingPrice)}</strong>
-                      <StatusPill status={product.status} />
-                      <div className="table-actions admin-delete-actions">
-                        <button
-                          type="button"
-                          className="button button-danger-ghost admin-delete-button"
-                          onClick={() => setDeleteId(product.id)}
-                        >
-                          <Trash2 size={14} /> Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <EmptyState
-                  icon={<Tag size={34} />}
-                  title="Shop is empty."
-                  body="No listings exist right now. New submissions will appear here."
-                />
-              )}
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={<Tag size={34} />}
+                    title="No listings match."
+                    body="New user and admin listings will appear here after sync."
+                  />
+                );
+              })()}
             </section>
 
             {deleteTarget && (

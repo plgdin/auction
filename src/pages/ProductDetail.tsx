@@ -117,8 +117,8 @@ export function ProductDetailPage() {
     Math.round((product.askingPrice * factor) / 100) * 100,
   );
 
-  const handleOffer = () => {
-    const result = makeOffer(product.id, offerPaise);
+  const handleOffer = async () => {
+    const result = await makeOffer(product.id, offerPaise);
     if (result.ok) {
       toast("Offer sent privately to the seller.", "success");
       setOfferOpen(false);

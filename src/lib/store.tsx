@@ -797,6 +797,7 @@ interface StoreValue {
   favorites: string[];
   notifications: Notification[];
   unreadCount: number;
+  refreshCatalog: () => Promise<void>;
   refreshRemoteCommerce: () => Promise<void>;
   login: (email: string, password: string) => Promise<ActionResult>;
   register: (input: {
@@ -812,10 +813,10 @@ interface StoreValue {
   setCartQuantity: (productId: string, quantity: number) => void;
   clearCart: () => void;
   toggleFavorite: (productId: string) => void;
-  makeOffer: (productId: string, amount: number) => ActionResult;
-  respondToOffer: (offerId: string, accept: boolean) => ActionResult;
-  counterOffer: (offerId: string, counterAmount: number, message?: string) => ActionResult;
-  cancelOffer: (offerId: string) => ActionResult;
+  makeOffer: (productId: string, amount: number) => Promise<ActionResult>;
+  respondToOffer: (offerId: string, accept: boolean) => Promise<ActionResult>;
+  counterOffer: (offerId: string, counterAmount: number, message?: string) => Promise<ActionResult>;
+  cancelOffer: (offerId: string) => Promise<ActionResult>;
   createOrders: (input: {
     addressId: string;
     productId?: string;
@@ -830,7 +831,7 @@ interface StoreValue {
     orderId: string,
     status: NonNullable<Order["shipment"]>["status"],
     detail?: { provider?: string; awb?: string; trackingUrl?: string; note?: string },
-  ) => ActionResult;
+  ) => Promise<ActionResult>;
   createListing: (input: ListingInput) => Promise<{ ok: true; productId: string } | { ok: false; error: string }>;
   updateListing: (productId: string, patch: Partial<ListingInput> & { status?: ProductStatus }) => Promise<ActionResult>;
   removeListing: (productId: string) => Promise<ActionResult>;
@@ -839,10 +840,10 @@ interface StoreValue {
   placeBid: (auctionId: string, amount: number) => Promise<PlaceBidResult>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
-  saveAddress: (address: Omit<Address, "id"> & { id?: string }) => ActionResult;
-  removeAddress: (addressId: string) => void;
+  saveAddress: (address: Omit<Address, "id"> & { id?: string }) => Promise<ActionResult>;
+  removeAddress: (addressId: string) => Promise<ActionResult>;
   updateOrderAddress: (orderId: string, address: Address) => ActionResult;
-  updateProfile: (patch: { name?: string; phone?: string; bio?: string; location?: string; auctionConsent?: boolean }) => ActionResult;
+  updateProfile: (patch: { name?: string; phone?: string; bio?: string; location?: string; auctionConsent?: boolean }) => Promise<ActionResult>;
   approveProduct: (productId: string) => Promise<ActionResult>;
   rejectProduct: (productId: string, reason: string) => Promise<ActionResult>;
   adminDeleteProduct: (productId: string) => Promise<ActionResult>;
@@ -1169,14 +1170,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const syncRemoteCommerce = useCallback(async (authUser: any) => {
     try {
-      const [{ data: orderRows }, { data: settlementRows }, { data: profiles }, { data: reportRows }] = await Promise.all([
-        supabase.from("orders").select("*, order_items(*)").order("created_at", { ascending: false }),
+      const [
+        { data: orderRows },
+        { data: settlementRows },
+        { data: profiles },
+        { data: reportRows },
+        { data: offerRows },
+        { data: addressRows },
+        { data: sellerProfileRow },
+      ] = await Promise.all([
+        supabase
+          .from("orders")
+          .select("*, order_items(*), shipments(*, shipment_events(*))")
+          .order("created_at", { ascending: false }),
         supabase.from("seller_settlements").select("*").order("created_at", { ascending: false }),
         supabase
           .from("profiles")
           .select("id,email,full_name,role,is_seller,seller_tier,is_blocked,phone,avatar_url,created_at")
           .order("created_at", { ascending: false }),
         supabase.from("product_reports").select("*").order("created_at", { ascending: false }),
+        supabase.from("offers").select("*").order("created_at", { ascending: false }),
+        supabase
+          .from("addresses")
+          .select("*")
+          .eq("user_id", authUser.id)
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("seller_profiles")
+          .select("user_id,display_name,bio,location")
+          .eq("user_id", authUser.id)
+          .maybeSingle(),
       ]);
       const next = clone(dbRef.current);
       const myProfile = profiles?.find((p: any) => p.id === authUser.id);
@@ -1195,7 +1218,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ];
       }
       const localUser = next.users.find((item) => item.id === authUser.id);
-      if (localUser) next.sessionUserId = localUser.id;
+      if (localUser) {
+        next.sessionUserId = localUser.id;
+        if (sellerProfileRow) {
+          if (sellerProfileRow.bio !== undefined) localUser.bio = sellerProfileRow.bio;
+          if (sellerProfileRow.location) localUser.location = sellerProfileRow.location;
+        }
+        if (Array.isArray(addressRows)) {
+          localUser.addresses = addressRows.map((row: any) => ({
+            id: row.id,
+            label: row.label || "Home",
+            name: row.recipient_name || "",
+            phone: row.phone || "",
+            line1: row.line1 || "",
+            line2: row.line2 ?? undefined,
+            city: row.city || "",
+            state: row.state || "",
+            pincode: row.pincode || "",
+            isDefault: Boolean(row.is_default),
+          }));
+        }
+      }
       const localId = (id: string) => {
         if (next.users.some((item) => item.id === id)) return id;
         const profile = profiles?.find((item: any) => item.id === id);
@@ -1205,6 +1248,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const remoteOrders = orderRows.map((row: any) => {
           const address = row.shipping_address ?? {};
           const sellerId = localId(row.seller_id);
+          const rawShipment = Array.isArray(row.shipments) ? row.shipments[0] : row.shipments;
+          const shipment = rawShipment
+            ? {
+                status: rawShipment.status,
+                provider: rawShipment.provider ?? undefined,
+                awb: rawShipment.awb ?? undefined,
+                trackingUrl: rawShipment.tracking_url ?? undefined,
+                events: Array.isArray(rawShipment.shipment_events)
+                  ? [...rawShipment.shipment_events]
+                      .sort(
+                        (a: any, b: any) =>
+                          new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+                      )
+                      .map((ev: any) => ({
+                        status: ev.status,
+                        at: ev.created_at,
+                        note: ev.note || "",
+                      }))
+                  : [],
+              }
+            : undefined;
           return {
             id: row.id,
             number: row.order_number,
@@ -1231,6 +1295,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             source: row.source,
             offerId: row.offer_id ?? undefined,
             auctionId: row.auction_id ?? undefined,
+            shipment,
             address: {
               id: address.id ?? "server-address",
               label: address.label ?? "Delivery",
@@ -1250,6 +1315,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
         const remoteIds = new Set(remoteOrders.map((order: any) => order.id));
         next.orders = [...remoteOrders, ...next.orders.filter((order) => !remoteIds.has(order.id) && order.id.startsWith("o-"))];
+      }
+      if (offerRows) {
+        next.offers = offerRows.map((row: any) => ({
+          id: row.id,
+          productId: row.product_id,
+          buyerId: localId(row.buyer_id),
+          sellerId: localId(row.seller_id),
+          amount: row.amount_paise,
+          counterAmount: row.counter_amount_paise ?? undefined,
+          message: row.message ?? undefined,
+          counterMessage: row.counter_message ?? undefined,
+          lastCounterBy: row.last_counter_by ?? undefined,
+          status: row.status,
+          createdAt: row.created_at,
+          respondedAt: row.responded_at ?? undefined,
+          expiresAt: row.expires_at ?? undefined,
+          checkoutExpiresAt: row.checkout_expires_at ?? undefined,
+        }));
       }
       if (settlementRows) {
         const remoteSettlements = settlementRows.map((row: any) => ({
@@ -1381,6 +1464,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const { data: { user: authUser } } = await supabase.auth.getUser();
     if (authUser) await syncRemoteCommerce(authUser);
   }, [syncRemoteCommerce]);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel("commerce-updates-channel")
+      .on("postgres_changes", { event: "*", schema: "public", table: "offers" }, () => {
+        void refreshRemoteCommerce();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
+        void refreshRemoteCommerce();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "shipments" }, () => {
+        void refreshRemoteCommerce();
+      })
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [refreshRemoteCommerce]);
 
   // Sync Supabase Auth session into local user store (for Google OAuth redirects / GSI)
   useEffect(() => {
@@ -1729,31 +1831,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const makeOffer = useCallback(
-    (productId: string, amount: number): ActionResult => {
+    async (productId: string, amount: number): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       if (!activeUser) return { ok: false, error: "Sign in to make an offer." };
-      const product = current.products.find((item) => item.id === productId);
+      const product = current.products.find(
+        (item) => item.id === productId || item.serverId === productId,
+      );
       if (!product) return { ok: false, error: "Listing not found." };
       if (product.sellerId === activeUser.id) return { ok: false, error: "This is your own listing." };
       if (product.status !== "active") return { ok: false, error: "This listing is not open for offers." };
       if (!product.allowOffers) return { ok: false, error: "The seller is not accepting offers on this item." };
       if (!Number.isInteger(amount) || amount <= 0) return { ok: false, error: "Enter a valid offer amount." };
       if (amount >= product.askingPrice) return { ok: false, error: "That is at or above the asking price. Use Buy now instead." };
-      if (
-        current.offers.some(
-          (offer) =>
-            offer.productId === productId &&
-            offer.buyerId === activeUser.id &&
-            offer.status === "pending",
-        )
-      ) {
-        return { ok: false, error: "You already have a pending offer on this item." };
+
+      const remoteProdId = remoteProductId(product);
+      if (!remoteProdId) return { ok: false, error: "Only live server listings accept offers." };
+
+      const { data: offerId, error } = await supabase.rpc("make_offer", {
+        p_product_id: remoteProdId,
+        p_amount_paise: amount,
+        p_message: null,
+      });
+      if (error || !offerId) {
+        return { ok: false, error: error?.message || "Could not send your offer." };
       }
-      const next = clone(current);
-      const offer: Offer = {
-        id: uid("off"),
-        productId,
+
+      const next = clone(dbRef.current);
+      next.offers.unshift({
+        id: offerId as string,
+        productId: remoteProdId,
         buyerId: activeUser.id,
         sellerId: product.sellerId,
         amount,
@@ -1761,16 +1868,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         status: "pending",
         createdAt: nowIso(),
         expiresAt: futureIso(next.settings.offerValidityHours),
-      };
-      next.offers.unshift(offer);
-      pushNotification(
-        next,
-        product.sellerId,
-        "offer_received",
-        `New offer on ${product.title}`,
-        `${activeUser.name} offered a private price. Review it in your seller dashboard.`,
-        "/seller?tab=offers",
-      );
+      });
       commit(next);
       return { ok: true };
     },
@@ -1778,7 +1876,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const respondToOffer = useCallback(
-    (offerId: string, accept: boolean): ActionResult => {
+    async (offerId: string, accept: boolean): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       const offer = current.offers.find((item) => item.id === offerId);
@@ -1799,101 +1897,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const product = current.products.find((item) => item.id === offer.productId);
-      if (!product) return { ok: false, error: "Listing not found." };
-      const next = clone(current);
-      const target = next.offers.find((item) => item.id === offerId)!;
-      target.respondedAt = nowIso();
-
-      if (accept) {
-        target.status = "accepted";
-        if (target.counterAmount) {
-          target.amount = target.counterAmount;
-        }
-        target.checkoutExpiresAt = futureIso(next.settings.offerCheckoutHours);
-        void Promise.resolve(supabase.rpc("respond_to_offer", { p_offer_id: offerId, p_accept: true })).catch((err: any) => console.warn("[Supabase respond_to_offer accept]:", err?.message));
-        for (const other of next.offers) {
-          if (
-            other.id !== target.id &&
-            other.productId === target.productId &&
-            ["pending", "counter_offered"].includes(other.status)
-          ) {
-            other.status = "rejected";
-            other.respondedAt = nowIso();
-            pushNotification(
-              next,
-              other.buyerId,
-              "offer_rejected",
-              "Offer not accepted",
-              `The seller accepted another offer for ${product.title}.`,
-              "/account?tab=offers",
-            );
-          }
-        }
-        next.products = next.products.map((item) =>
-          item.id === product.id ? { ...item, status: "reserved" } : item,
-        );
-
-        if (isSeller) {
-          pushNotification(
-            next,
-            target.buyerId,
-            "offer_accepted",
-            "Your offer was accepted",
-            `${activeUser.name} accepted your offer on ${product.title}. Complete payment within ${next.settings.offerCheckoutHours} hours.`,
-            "/account?tab=offers",
-          );
-        } else {
-          pushNotification(
-            next,
-            target.sellerId,
-            "offer_accepted",
-            "Counter-offer accepted",
-            `${activeUser.name} accepted your counter-offer on ${product.title}. Item reserved for checkout.`,
-            "/seller?tab=offers",
-          );
-        }
-
-        next.auditLogs.unshift({
-          id: uid("al"),
-          actorId: activeUser.id,
-          action: "offer.accept",
-          entityType: "offer",
-          entityId: target.id,
-          detail: `Accepted offer on ${product.title}.`,
-          createdAt: nowIso(),
-        });
-      } else {
-        target.status = "rejected";
-        void Promise.resolve(supabase.rpc("respond_to_offer", { p_offer_id: offerId, p_accept: false })).catch((err: any) => console.warn("[Supabase respond_to_offer reject]:", err?.message));
-        if (isSeller) {
-          pushNotification(
-            next,
-            target.buyerId,
-            "offer_rejected",
-            "Offer not accepted",
-            `The seller passed on your offer for ${product.title}. The listing is still available.`,
-            "/account?tab=offers",
-          );
-        } else {
-          pushNotification(
-            next,
-            target.sellerId,
-            "offer_rejected",
-            "Counter-offer declined",
-            `The buyer declined your counter-offer for ${product.title}.`,
-            "/seller?tab=offers",
-          );
-        }
+      if (!UUID_RE.test(offerId)) {
+        return { ok: false, error: "Only server offers can be updated." };
       }
-      commit(next);
+
+      const { error } = await supabase.rpc("respond_to_offer", {
+        p_offer_id: offerId,
+        p_accept: accept,
+      });
+      if (error) return { ok: false, error: error.message };
+
+      await Promise.all([syncFromSupabase(), refreshRemoteCommerce()]);
       return { ok: true };
     },
-    [commit],
+    [refreshRemoteCommerce, syncFromSupabase],
   );
 
   const counterOffer = useCallback(
-    (offerId: string, counterAmount: number, message?: string): ActionResult => {
+    async (offerId: string, counterAmount: number, message?: string): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       const offer = current.offers.find((item) => item.id === offerId);
@@ -1912,75 +1933,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (counterAmount >= product.askingPrice) {
         return { ok: false, error: "Counter offer must be below the original asking price." };
       }
-
-      const next = clone(current);
-      const target = next.offers.find((item) => item.id === offerId)!;
-      const isSeller = activeUser.id === offer.sellerId;
-
-      if (isSeller) {
-        target.status = "counter_offered";
-        target.counterAmount = counterAmount;
-        target.counterMessage = message?.trim() || undefined;
-        target.lastCounterBy = "seller";
-        target.expiresAt = futureIso(48);
-
-        pushNotification(
-          next,
-          target.buyerId,
-          "offer_countered",
-          "Counter-offer received",
-          `The seller countered with ₹${(counterAmount / 100).toLocaleString("en-IN")} on ${product.title}.`,
-          "/account?tab=offers",
-        );
-      } else {
-        target.status = "pending";
-        target.amount = counterAmount;
-        target.counterAmount = undefined;
-        target.counterMessage = undefined;
-        target.message = message?.trim() || undefined;
-        target.lastCounterBy = "buyer";
-        target.expiresAt = futureIso(48);
-
-        pushNotification(
-          next,
-          target.sellerId,
-          "offer_countered",
-          "Buyer counter-offer received",
-          `The buyer sent a counter-offer of ₹${(counterAmount / 100).toLocaleString("en-IN")} on ${product.title}.`,
-          "/seller?tab=offers",
-        );
+      if (!UUID_RE.test(offerId)) {
+        return { ok: false, error: "Only server offers can be countered." };
       }
 
-      commit(next);
+      const { error } = await supabase.rpc("counter_offer", {
+        p_offer_id: offerId,
+        p_counter_amount_paise: counterAmount,
+        p_message: message?.trim() || "",
+      });
+      if (error) return { ok: false, error: error.message };
 
-      void Promise.resolve(
-        supabase.rpc("counter_offer", {
-          p_offer_id: offerId,
-          p_counter_amount_paise: counterAmount,
-          p_message: message || "",
-        })
-      ).catch((err: any) => console.warn("[Supabase counter_offer error]:", err?.message));
-
+      await refreshRemoteCommerce();
       return { ok: true };
     },
-    [commit],
+    [refreshRemoteCommerce],
   );
 
   const cancelOffer = useCallback(
-    (offerId: string): ActionResult => {
+    async (offerId: string): Promise<ActionResult> => {
       const current = dbRef.current;
       const offer = current.offers.find((item) => item.id === offerId);
       if (!offer) return { ok: false, error: "Offer not found." };
       if (offer.buyerId !== current.sessionUserId) return { ok: false, error: "Not your offer." };
       if (!["pending", "accepted"].includes(offer.status)) return { ok: false, error: "This offer cannot be cancelled." };
-      const next = clone(current);
-      const target = next.offers.find((item) => item.id === offerId)!;
-      target.status = "cancelled";
-      releaseProductIfReserved(next, offer.productId);
-      commit(next);
+      if (!UUID_RE.test(offerId)) return { ok: false, error: "Only server offers can be cancelled." };
+
+      const { error } = await supabase.rpc("cancel_offer", { p_offer_id: offerId });
+      if (error) return { ok: false, error: error.message };
+
+      await Promise.all([syncFromSupabase(), refreshRemoteCommerce()]);
       return { ok: true };
     },
-    [commit],
+    [refreshRemoteCommerce, syncFromSupabase],
   );
 
   const createOrders = useCallback(
@@ -2346,11 +2331,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const advanceShipment = useCallback(
-    (
+    async (
       orderId: string,
       status: NonNullable<Order["shipment"]>["status"],
       detail?: { provider?: string; awb?: string; trackingUrl?: string; note?: string },
-    ): ActionResult => {
+    ): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       const order = current.orders.find((item) => item.id === orderId);
@@ -2361,54 +2346,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (order.status === "cancelled" || order.status === "expired") {
         return { ok: false, error: "This order is closed." };
       }
-      const next = clone(current);
-      const target = next.orders.find((item) => item.id === orderId)!;
-      const shipment = target.shipment ?? { status, events: [] };
-      shipment.status = status;
-      void Promise.resolve(supabase.rpc("advance_shipment", { p_order_id: orderId, p_status: status, p_provider: detail?.provider || null, p_awb: detail?.awb || null, p_tracking_url: detail?.trackingUrl || null, p_note: detail?.note || "" })).catch((err: any) => console.warn("[Supabase advance_shipment]:", err?.message));
-      if (detail?.provider) shipment.provider = detail.provider;
-      if (detail?.awb) shipment.awb = detail.awb;
-      if (detail?.trackingUrl) shipment.trackingUrl = detail.trackingUrl;
-      shipment.events.push({
-        status,
-        at: nowIso(),
-        note: detail?.note || `Status updated manually to ${status.replaceAll("_", " ")}.`,
+      if (!UUID_RE.test(orderId)) {
+        return { ok: false, error: "Only server orders can update delivery status." };
+      }
+
+      const { error } = await supabase.rpc("advance_shipment", {
+        p_order_id: orderId,
+        p_status: status,
+        p_provider: detail?.provider || null,
+        p_awb: detail?.awb || null,
+        p_tracking_url: detail?.trackingUrl || null,
+        p_note: detail?.note || "",
       });
-      target.shipment = shipment;
-      if (["picked_up", "in_transit", "out_for_delivery"].includes(status)) {
-        target.status = status === "picked_up" ? "awaiting_pickup" : "shipped";
-      }
-      if (status === "delivered") {
-        target.status = "delivered";
-        const deliveredAt = Date.now();
-        for (const entry of next.affiliateCommissions ?? []) {
-          if (entry.orderId === target.id && entry.status === "pending") {
-            const days = entry.returnWindowDays ?? next.settings.returnWindowDays ?? 7;
-            entry.eligibleAt = new Date(deliveredAt + days * 86_400_000).toISOString();
-          }
-        }
-        pushNotification(
-          next,
-          target.buyerId,
-          "delivery_confirmed",
-          "Delivered",
-          `Order ${target.number} was delivered. Leave a review for the seller.`,
-          `/orders/${target.id}`,
-        );
-      } else {
-        pushNotification(
-          next,
-          target.buyerId,
-          "shipment_update",
-          "Delivery update",
-          `Order ${target.number}: ${status.replaceAll("_", " ")}.`,
-          `/orders/${target.id}`,
-        );
-      }
-      commit(next);
+      if (error) return { ok: false, error: error.message };
+
+      await refreshRemoteCommerce();
       return { ok: true };
     },
-    [commit],
+    [refreshRemoteCommerce],
   );
 
   const createListing = useCallback(
@@ -2747,7 +2702,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [commit]);
 
   const saveAddress = useCallback(
-    (address: Omit<Address, "id"> & { id?: string }): ActionResult => {
+    async (address: Omit<Address, "id"> & { id?: string }): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       if (!activeUser) return { ok: false, error: "Sign in to save an address." };
@@ -2757,44 +2712,100 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!isValidIndianPincode(address.pincode.trim())) {
         return { ok: false, error: "Enter a valid six-digit Indian PIN code." };
       }
-      const next = clone(current);
-      const user = next.users.find((item) => item.id === activeUser.id)!;
-      if (address.id) {
-        const index = user.addresses.findIndex((item) => item.id === address.id);
-        if (index >= 0) user.addresses[index] = { ...user.addresses[index], ...address, id: address.id };
-      } else {
-        const created: Address = { ...address, id: uid("addr") };
-        if (created.isDefault || !user.addresses.length) {
-          user.addresses = user.addresses.map((item) => ({ ...item, isDefault: false }));
-          created.isDefault = true;
-        }
-        user.addresses.push(created);
+
+      const { data: authData } = await supabase.auth.getUser();
+      if (!authData.user) return { ok: false, error: "Sign in to save an address." };
+      const uid = authData.user.id;
+      const shouldBeDefault = Boolean(address.isDefault || !activeUser.addresses.length);
+
+      if (shouldBeDefault) {
+        await supabase.from("addresses").update({ is_default: false }).eq("user_id", uid);
       }
-      const savedAddressId = address.id ?? user.addresses[user.addresses.length - 1]?.id;
-      if (address.isDefault) {
-        user.addresses = user.addresses.map((item) => ({
-          ...item,
-          isDefault: item.id === savedAddressId,
-        }));
-      } else if (user.addresses.length && !user.addresses.some((item) => item.isDefault)) {
-        user.addresses[0].isDefault = true;
+
+      const rowPayload = {
+        user_id: uid,
+        label: address.label || "Home",
+        recipient_name: address.name.trim(),
+        phone: address.phone.trim(),
+        line1: address.line1.trim(),
+        line2: address.line2?.trim() || null,
+        city: address.city.trim(),
+        state: address.state.trim(),
+        pincode: address.pincode.trim(),
+        is_default: shouldBeDefault,
+      };
+
+      const isExistingUuid = Boolean(address.id && UUID_RE.test(address.id));
+      const { data: savedRow, error } = isExistingUuid
+        ? await supabase
+            .from("addresses")
+            .update(rowPayload)
+            .eq("id", address.id!)
+            .eq("user_id", uid)
+            .select("*")
+            .single()
+        : await supabase.from("addresses").insert(rowPayload).select("*").single();
+
+      if (error || !savedRow) {
+        return { ok: false, error: error?.message || "Could not save address." };
+      }
+
+      const savedAddress: Address = {
+        id: savedRow.id,
+        label: savedRow.label || "Home",
+        name: savedRow.recipient_name || "",
+        phone: savedRow.phone || "",
+        line1: savedRow.line1 || "",
+        line2: savedRow.line2 ?? undefined,
+        city: savedRow.city || "",
+        state: savedRow.state || "",
+        pincode: savedRow.pincode || "",
+        isDefault: Boolean(savedRow.is_default),
+      };
+
+      const next = clone(dbRef.current);
+      const user = next.users.find((item) => item.id === activeUser.id);
+      if (user) {
+        if (savedAddress.isDefault) {
+          user.addresses = user.addresses.map((item) => ({ ...item, isDefault: false }));
+        }
+        const idx = user.addresses.findIndex((item) => item.id === savedAddress.id);
+        if (idx >= 0) user.addresses[idx] = savedAddress;
+        else user.addresses.push(savedAddress);
       }
       commit(next);
-      return { ok: true, addressId: savedAddressId };
+      return { ok: true, addressId: savedAddress.id };
     },
     [commit],
   );
 
   const removeAddress = useCallback(
-    (addressId: string) => {
+    async (addressId: string): Promise<ActionResult> => {
+      const current = dbRef.current;
+      const activeUser = current.users.find((item) => item.id === current.sessionUserId);
+      if (!activeUser) return { ok: false, error: "Sign in required." };
+
+      if (UUID_RE.test(addressId)) {
+        const { data: authData } = await supabase.auth.getUser();
+        if (!authData.user) return { ok: false, error: "Sign in required." };
+        const { error } = await supabase
+          .from("addresses")
+          .delete()
+          .eq("id", addressId)
+          .eq("user_id", authData.user.id);
+        if (error) return { ok: false, error: error.message };
+      }
+
       const next = clone(dbRef.current);
-      const user = next.users.find((item) => item.id === next.sessionUserId);
-      if (!user) return;
-      user.addresses = user.addresses.filter((item) => item.id !== addressId);
-      if (user.addresses.length && !user.addresses.some((item) => item.isDefault)) {
-        user.addresses[0].isDefault = true;
+      const user = next.users.find((item) => item.id === activeUser.id);
+      if (user) {
+        user.addresses = user.addresses.filter((item) => item.id !== addressId);
+        if (user.addresses.length && !user.addresses.some((item) => item.isDefault)) {
+          user.addresses[0].isDefault = true;
+        }
       }
       commit(next);
+      return { ok: true };
     },
     [commit],
   );
@@ -2827,27 +2838,67 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateProfile = useCallback(
-    (patch: { name?: string; phone?: string; bio?: string; location?: string; auctionConsent?: boolean }): ActionResult => {
+    async (patch: {
+      name?: string;
+      phone?: string;
+      bio?: string;
+      location?: string;
+      auctionConsent?: boolean;
+    }): Promise<ActionResult> => {
       const current = dbRef.current;
       const activeUser = current.users.find((item) => item.id === current.sessionUserId);
       if (!activeUser) return { ok: false, error: "Sign in first." };
-      if (patch.name !== undefined && !patch.name.trim()) return { ok: false, error: "Name cannot be empty." };
-      const next = clone(current);
-      const user = next.users.find((item) => item.id === activeUser.id)!;
-      if (patch.name !== undefined) user.name = patch.name.trim();
-      if (patch.phone !== undefined) user.phone = patch.phone.trim();
-      if (patch.bio !== undefined) user.bio = patch.bio.trim();
-      if (patch.location !== undefined) user.location = patch.location.trim();
-      if (patch.auctionConsent !== undefined) user.auctionConsent = patch.auctionConsent;
-      if (user.isSeller) {
-        next.products = next.products.map((product) =>
-          product.sellerId === user.id ? { ...product, sellerName: user.name } : product,
-        );
+      if (patch.name !== undefined && !patch.name.trim()) {
+        return { ok: false, error: "Name cannot be empty." };
+      }
+
+      const { data: authData } = await supabase.auth.getUser();
+      if (!authData.user) return { ok: false, error: "Sign in first." };
+
+      const profilePatch: Record<string, unknown> = {};
+      if (patch.name !== undefined) profilePatch.full_name = patch.name.trim();
+      if (patch.phone !== undefined) profilePatch.phone = patch.phone.trim() || null;
+
+      if (Object.keys(profilePatch).length > 0) {
+        const { error: profErr } = await supabase
+          .from("profiles")
+          .update(profilePatch)
+          .eq("id", authData.user.id);
+        if (profErr) return { ok: false, error: profErr.message };
+      }
+
+      const sellerPatch: Record<string, unknown> = {};
+      if (patch.name !== undefined) sellerPatch.display_name = patch.name.trim();
+      if (patch.bio !== undefined) sellerPatch.bio = patch.bio.trim();
+      if (patch.location !== undefined) sellerPatch.location = patch.location.trim();
+
+      if (Object.keys(sellerPatch).length > 0) {
+        const { error: sellerErr } = await supabase
+          .from("seller_profiles")
+          .update(sellerPatch)
+          .eq("user_id", authData.user.id);
+        if (sellerErr) return { ok: false, error: sellerErr.message };
+      }
+
+      const next = clone(dbRef.current);
+      const user = next.users.find((item) => item.id === activeUser.id);
+      if (user) {
+        if (patch.name !== undefined) user.name = patch.name.trim();
+        if (patch.phone !== undefined) user.phone = patch.phone.trim();
+        if (patch.bio !== undefined) user.bio = patch.bio.trim();
+        if (patch.location !== undefined) user.location = patch.location.trim();
+        if (patch.auctionConsent !== undefined) user.auctionConsent = patch.auctionConsent;
+        if (user.isSeller) {
+          next.products = next.products.map((product) =>
+            product.sellerId === user.id ? { ...product, sellerName: user.name } : product,
+          );
+        }
       }
       commit(next);
+      await syncFromSupabase();
       return { ok: true };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const approveProduct = useCallback(
@@ -3679,6 +3730,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     favorites,
     notifications,
     unreadCount,
+    refreshCatalog: syncFromSupabase,
     refreshRemoteCommerce,
     login,
     register,

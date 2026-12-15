@@ -12,7 +12,7 @@ export function AddressForm({
   onCancel,
 }: {
   initial?: Address;
-  onSaved?: () => void;
+  onSaved?: (savedAddress?: Address) => void;
   onCancel?: () => void;
 }) {
   const { saveAddress } = useStore();
@@ -82,7 +82,7 @@ export function AddressForm({
     }
   };
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
 
     const trimmedName = form.name.trim();
@@ -123,7 +123,7 @@ export function AddressForm({
         ? customLabel.trim() || "Other"
         : labelType;
 
-    const result = saveAddress({
+    const payload = {
       ...form,
       name: trimmedName,
       phone: trimmedPhone,
@@ -134,11 +134,13 @@ export function AddressForm({
       pincode: form.pincode.trim(),
       label: finalLabel,
       id: initial?.id,
-    });
+    };
+
+    const result = await saveAddress(payload);
 
     if (result.ok) {
       toast("Address saved.", "success");
-      onSaved?.();
+      onSaved?.({ ...payload, id: result.addressId ?? initial?.id ?? "" });
     } else {
       toast(result.error, "error");
     }

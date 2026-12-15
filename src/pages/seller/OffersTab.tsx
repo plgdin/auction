@@ -38,18 +38,18 @@ export function OffersTab() {
             offer={offer}
             product={db.products.find((item) => item.id === offer.productId)}
             buyer={db.users.find((item) => item.id === offer.buyerId)}
-            onAccept={() => {
-              const result = respondToOffer(offer.id, true);
+            onAccept={async () => {
+              const result = await respondToOffer(offer.id, true);
               if (result.ok) toast("Offer accepted. The buyer can pay now.", "success");
               else toast(result.error, "error");
             }}
-            onDecline={() => {
-              const result = respondToOffer(offer.id, false);
+            onDecline={async () => {
+              const result = await respondToOffer(offer.id, false);
               if (result.ok) toast("Offer declined.");
               else toast(result.error, "error");
             }}
-            onCounter={(amount, message) => {
-              const result = counterOffer(offer.id, amount, message);
+            onCounter={async (amount, message) => {
+              const result = await counterOffer(offer.id, amount, message);
               if (result.ok) toast("Counter-offer sent to the buyer.", "success");
               else toast(result.error, "error");
             }}
