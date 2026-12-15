@@ -234,7 +234,7 @@ export function SellFormPage() {
                   const result = await removeListing(editing.id);
                   if (result.ok) {
                     toast("Listing removed.");
-                    navigate("/seller?tab=inventory");
+                    navigate("/seller?tab=listings");
                   } else {
                     toast(result.error, "error");
                   }
