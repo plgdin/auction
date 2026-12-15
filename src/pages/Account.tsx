@@ -402,8 +402,8 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
                             <button
                               type="button"
                               className="button button-olive"
-                              onClick={() => {
-                                const result = respondToOffer(offer.id, true);
+                              onClick={async () => {
+                                const result = await respondToOffer(offer.id, true);
                                 if (result.ok) toast("Counter-offer accepted! Proceed to checkout.", "success");
                                 else toast(result.error, "error");
                               }}
@@ -424,8 +424,8 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
                             <button
                               type="button"
                               className="button button-ghost"
-                              onClick={() => {
-                                const result = respondToOffer(offer.id, false);
+                              onClick={async () => {
+                                const result = await respondToOffer(offer.id, false);
                                 if (result.ok) toast("Counter-offer declined.");
                                 else toast(result.error, "error");
                               }}
@@ -438,8 +438,8 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
                           <button
                             type="button"
                             className="button button-ghost"
-                            onClick={() => {
-                              const result = cancelOffer(offer.id);
+                            onClick={async () => {
+                              const result = await cancelOffer(offer.id);
                               if (result.ok) toast("Offer withdrawn.");
                               else toast(result.error, "error");
                             }}
@@ -511,13 +511,13 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
                             <button
                               type="button"
                               className="button button-olive"
-                              onClick={() => {
+                              onClick={async () => {
                                 const val = Math.round(Number(counterAmount) * 100);
                                 if (!val || val <= 0) {
                                   toast("Enter a valid price in rupees.", "error");
                                   return;
                                 }
-                                const res = counterOffer(offer.id, val, counterNote);
+                                const res = await counterOffer(offer.id, val, counterNote);
                                 if (res.ok) {
                                   toast("Counter-offer sent to seller!", "success");
                                   setCounterOfferId(null);
@@ -652,9 +652,10 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
                       <button
                         type="button"
                         className="text-link danger"
-                        onClick={() => {
-                          removeAddress(address.id);
-                          toast("Address removed.");
+                        onClick={async () => {
+                          const result = await removeAddress(address.id);
+                          if (result.ok) toast("Address removed.");
+                          else toast(result.error, "error");
                         }}
                       >
                         Remove
@@ -736,9 +737,9 @@ export function AccountPage({ defaultTab }: { defaultTab?: string } = {}) {
             <div className="profile-layout">
               <form
                 className="panel profile-form"
-                onSubmit={(event) => {
+                onSubmit={async (event) => {
                   event.preventDefault();
-                  const result = updateProfile(profile);
+                  const result = await updateProfile(profile);
                   if (result.ok) toast("Profile updated.", "success");
                   else toast(result.error, "error");
                 }}
