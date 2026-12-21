@@ -784,7 +784,7 @@ export type ListingInput = {
   auctionConsent: boolean;
 };
 
-type ActionResult = { ok: true; addressId?: string } | { ok: false; error: string };
+type ActionResult = { ok: true; addressId?: string; needsVerification?: boolean } | { ok: false; error: string };
 
 type PlaceBidResult = { ok: true; amount: number; extended: boolean } | { ok: false; error: string };
 
@@ -1683,7 +1683,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         },
       });
       if (error) return { ok: false, error: error.message };
-      if (!data.session) return { ok: false, error: "Check your email to confirm your account, then sign in." };
+      if (!data.session) return { ok: true, needsVerification: true };
       return { ok: true };
     },
     [],

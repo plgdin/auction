@@ -15,6 +15,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const acceptedPoliciesRef = useRef(false);
@@ -22,6 +23,10 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isGoogleReady, setIsGoogleReady] = useState(false);
   const googleBtnRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVerificationEmail(null);
+  }, [mode]);
 
   useEffect(() => {
     if (user) navigate(destination);
@@ -98,6 +103,11 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
     }
     const result = await register({ name, email, password });
     if (result.ok) {
+      if (result.needsVerification) {
+        setVerificationEmail(email.trim().toLowerCase());
+        toast("Check your email for verification.", "success");
+        return;
+      }
       toast("Account created. Welcome to Lelam.", "success");
       navigate(destination);
     } else {
@@ -142,10 +152,31 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
 
         <section className="auth-card">
           <div className="auth-card-head">
-            <span className="eyebrow">{mode === "login" ? "SIGN IN" : "CREATE ACCOUNT"}</span>
-            <h2>{mode === "login" ? "Good to see you." : "Start here."}</h2>
+            <span className="eyebrow">
+              {verificationEmail ? "VERIFY EMAIL" : mode === "login" ? "SIGN IN" : "CREATE ACCOUNT"}
+            </span>
+            <h2>
+              {verificationEmail
+                ? "Check your email."
+                : mode === "login"
+                  ? "Good to see you."
+                  : "Start here."}
+            </h2>
           </div>
 
+          {verificationEmail ? (
+            <div style={{ display: "grid", gap: "14px", padding: "8px 0" }}>
+              <p style={{ fontSize: "14px", lineHeight: 1.6, color: "#4d4a42" }}>
+                We sent a verification link to <strong>{verificationEmail}</strong>. Please check
+                your inbox (and spam folder), accept/confirm the verification link, and come back
+                here to log in.
+              </p>
+              <Link href="/login" className="button button-olive auth-submit">
+                Go to sign in <ArrowRight size={16} />
+              </Link>
+            </div>
+          ) : (
+          <>
           <form
             className="auth-form"
             onSubmit={(event) => {
@@ -292,6 +323,8 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
               </>
             )}
           </div>
+          </>
+          )}
         </section>
       </div>
     </main>

@@ -288,7 +288,7 @@ export function ProductsPage() {
       });
   }, [active, selectedCategories, selectedConditions, groupMatches, maxPrice, query, selectedSizes, sort]);
 
-  const pageSize = 12;
+  const pageSize = 18;
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(Math.max(1, page), pageCount);
   const pageProducts = visible.slice((safePage - 1) * pageSize, safePage * pageSize);
@@ -724,7 +724,11 @@ export function ProductsPage() {
             </div>
             <header className="shop-heading">
               <h1 id="shop-title" className="shop-title sr-only">Shop</h1>
-              <p className="shop-found">{visible.length} Items found</p>
+              <p className="shop-found">
+                {visible.length === 0
+                  ? "0 items found"
+                  : `${pageProducts.length} out of ${visible.length} items showing`}
+              </p>
             </header>
 
             {pageProducts.length ? (
