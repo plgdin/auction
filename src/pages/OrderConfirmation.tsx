@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Link } from "../components/Link";
 import { formatMoney, formatDate } from "../lib/format";
+import { ESTIMATED_DELIVERY_DAYS } from "../lib/delivery";
 import { useStore } from "../lib/store";
 import { supabase } from "../lib/supabase";
 import type { Order } from "../lib/types";
@@ -310,7 +311,7 @@ export function OrderConfirmationPage() {
                 fontWeight: 600,
               }}
             >
-              <Truck size={16} /> Estimated Delivery: 3–5 Business Days
+              <Truck size={16} /> Estimated Delivery: {ESTIMATED_DELIVERY_DAYS}
             </div>
           </div>
 

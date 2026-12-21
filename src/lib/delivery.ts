@@ -1,3 +1,5 @@
+export const ESTIMATED_DELIVERY_DAYS = "6–7 business days";
+
 export function isValidIndianPincode(value: string): boolean {
   return /^[1-9]\d{5}$/.test(value.trim());
 }

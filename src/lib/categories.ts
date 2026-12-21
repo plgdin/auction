@@ -249,25 +249,31 @@ export function subsFor(top: string, group: string): string[] {
   return groupsFor(top).find((g) => g.name === group)?.subs ?? ["All", "Other"];
 }
 export function findTopForLegacy(category: string): string {
+  const cleaned = (category || "").trim();
+  const direct = CATEGORIES.find((c) => c.toLowerCase() === cleaned.toLowerCase());
+  if (direct) return direct;
+
   const m: Record<string, string> = {
-    Clothing: "Women",
-    Footwear: "Women",
-    "Bags & accessories": "Women",
-    Electronics: "Electronics",
-    "Mobile & tablets": "Electronics",
-    "Computers & gaming": "Electronics",
-    "Home & living": "Home",
-    Furniture: "Home",
-    "Kitchen & dining": "Home",
-    "Books & media": "Books & Media",
-    "Sports & outdoors": "Sports",
-    "Toys & games": "Kids",
-    "Beauty & care": "Women",
-    "Art & collectibles": "Hobbies & collectibles",
-    "Music & instruments": "Hobbies & collectibles",
-    Other: "Home",
+    clothing: "Women",
+    footwear: "Women",
+    "bags & accessories": "Women",
+    "designer women": "Designer",
+    "designer men": "Designer",
+    electronics: "Electronics",
+    "mobile & tablets": "Electronics",
+    "computers & gaming": "Electronics",
+    "home & living": "Home",
+    furniture: "Home",
+    "kitchen & dining": "Home",
+    "books & media": "Books & Media",
+    "sports & outdoors": "Sports",
+    "toys & games": "Kids",
+    "beauty & care": "Women",
+    "art & collectibles": "Hobbies & collectibles",
+    "music & instruments": "Hobbies & collectibles",
+    other: "Home",
   };
-  return m[category] ?? "Women";
+  return m[cleaned.toLowerCase()] ?? "Home";
 }
 
 export const CLOTHING_BRANDS = [

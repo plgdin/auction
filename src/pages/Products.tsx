@@ -36,14 +36,24 @@ type Sort = "newest" | "price-asc" | "price-desc";
 
 function keyForQuery(category: string | null): FilterKey {
   if (!category) return "all";
-  if (CATEGORIES.includes(category)) return category;
-  const legacy = findTopForLegacy(category);
-  return CATEGORIES.includes(legacy) ? legacy : "all";
+  const resolved = findTopForLegacy(category);
+  return CATEGORIES.includes(resolved) ? resolved : "all";
 }
 
-function matchesCategory(product: Product, key: FilterKey) {
-  if (key === "all") return true;
-  return product.category === key || findTopForLegacy(product.category) === key;
+function matchesCategories(product: Product, selectedCategories: string[]) {
+  if (selectedCategories.length === 0) return true;
+  const resolved = findTopForLegacy(product.category);
+  return selectedCategories.includes(resolved);
+}
+
+function matchesSize(productSize: string | undefined, selectedSizes: string[]) {
+  if (selectedSizes.length === 0) return true;
+  const tokens = (productSize || "")
+    .trim()
+    .toUpperCase()
+    .split(/[\s/,]+/)
+    .filter(Boolean);
+  return selectedSizes.some((size) => tokens.includes(size.toUpperCase()));
 }
 
 function pageItems(current: number, total: number): Array<number | "…"> {
@@ -64,13 +74,22 @@ export function ProductsPage() {
   const setSearchParamsRef = useRef(setSearchParams);
   setSearchParamsRef.current = setSearchParams;
 
-  const [category, setCategory] = useState<FilterKey>(keyForQuery(searchParams.get("category")));
+  const active = useMemo(
+    () => db.products.filter((product) => product.status === "active" || product.status === "reserved"),
+    [db.products],
+  );
+  const highestPrice = Math.max(10000, ...active.map((product) => product.askingPrice));
+
+  const initialCategory = keyForQuery(searchParams.get("category"));
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(
+    initialCategory !== "all" ? [initialCategory] : [],
+  );
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [query, setQuery] = useState(searchParams.get("q") || "");
-  const [condition, setCondition] = useState<Condition | "All">("All");
+  const [selectedConditions, setSelectedConditions] = useState<Condition[]>([]);
   const [sort, setSort] = useState<Sort>("newest");
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
-  const [maxPrice, setMaxPrice] = useState(100000);
+  const [maxPrice, setMaxPrice] = useState(highestPrice);
 
   const initialPage = useMemo(() => {
     const raw = searchParams.get("page");
@@ -90,8 +109,8 @@ export function ProductsPage() {
   const [page, setPage] = useState(initialPage);
   const isFirstRender = useRef(true);
   const prevFiltersRef = useRef({
-    category,
-    condition,
+    categories: selectedCategories.join(","),
+    conditions: selectedConditions.join(","),
     maxPrice,
     query,
     sizes: selectedSizes.join(","),
@@ -99,7 +118,7 @@ export function ProductsPage() {
     sort,
   });
 
-  useSeo(productsMeta(category !== "all" ? category : null));
+  useSeo(productsMeta(selectedCategories.length === 1 ? selectedCategories[0] : null));
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     category: true,
     type: true,
@@ -164,7 +183,10 @@ export function ProductsPage() {
   useEffect(() => {
     if (urlCategory !== null) {
       const parsedCat = keyForQuery(urlCategory);
-      setCategory((curr) => (curr === parsedCat ? curr : parsedCat));
+      const target = parsedCat !== "all" ? [parsedCat] : [];
+      setSelectedCategories((curr) =>
+        curr.length === target.length && curr.every((item, idx) => item === target[idx]) ? curr : target,
+      );
     }
   }, [urlCategory]);
 
@@ -187,53 +209,68 @@ export function ProductsPage() {
     }
   }, [searchPage]);
 
-  const active = useMemo(
-    () => db.products.filter((product) => product.status === "active" || product.status === "reserved"),
-    [db.products],
-  );
-  const highestPrice = Math.max(10000, ...active.map((product) => product.askingPrice));
-  useEffect(() => setMaxPrice(highestPrice), [highestPrice]);
+  useEffect(() => {
+    setMaxPrice((curr) => {
+      if (curr === highestPrice) return curr;
+      prevFiltersRef.current.maxPrice = highestPrice;
+      return highestPrice;
+    });
+  }, [highestPrice]);
 
   const counts = useMemo(() => {
     const map = new Map<string, number>();
     for (const product of active) {
-      const top = CATEGORIES.includes(product.category) ? product.category : findTopForLegacy(product.category);
+      const top = findTopForLegacy(product.category);
       if (CATEGORIES.includes(top)) map.set(top, (map.get(top) ?? 0) + 1);
     }
     return map;
   }, [active]);
 
-  const groupOptions = useMemo(() => (category === "all" ? [] : groupsFor(category).map((group) => group.name)), [category]);
+  const groupOptions = useMemo(() => {
+    if (selectedCategories.length === 0) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const cat of selectedCategories) {
+      for (const group of groupsFor(cat)) {
+        if (!seen.has(group.name)) {
+          seen.add(group.name);
+          list.push(group.name);
+        }
+      }
+    }
+    return list;
+  }, [selectedCategories]);
 
   const groupMatches = useMemo(() => {
-    if (category === "all" || selectedGroups.length === 0) return () => true;
+    if (selectedCategories.length === 0 || selectedGroups.length === 0) return () => true;
     const chosen = new Set<string>();
-    for (const group of groupsFor(category)) {
-      if (!selectedGroups.includes(group.name)) continue;
-      for (const sub of group.subs) {
-        if (sub !== "All") chosen.add(sub);
+    for (const cat of selectedCategories) {
+      for (const group of groupsFor(cat)) {
+        if (!selectedGroups.includes(group.name)) continue;
+        for (const sub of group.subs) {
+          if (sub !== "All") chosen.add(sub.toLowerCase());
+        }
+        chosen.add(group.name.toLowerCase());
       }
-      chosen.add(group.name);
     }
-    return (product: Product) => chosen.has(product.subcategory ?? "");
-  }, [category, selectedGroups]);
+    return (product: Product) => chosen.has((product.subcategory ?? "").trim().toLowerCase());
+  }, [selectedCategories, selectedGroups]);
 
-  useEffect(() => setSelectedGroups([]), [category]);
+  useEffect(() => {
+    setSelectedGroups((previous) => previous.filter((group) => groupOptions.includes(group)));
+  }, [groupOptions]);
 
   const visible = useMemo(() => {
     const search = query.trim().toLowerCase();
     return active
       .filter((product) => {
-        if (!matchesCategory(product, category)) return false;
+        if (!matchesCategories(product, selectedCategories)) return false;
         if (!groupMatches(product)) return false;
-        if (condition !== "All" && product.condition !== condition) return false;
-        if (product.askingPrice > maxPrice) return false;
-        if (
-          selectedSizes.length &&
-          !selectedSizes.some((size) => (product.size || "").toLowerCase().includes(size.toLowerCase()))
-        ) {
+        if (selectedConditions.length > 0 && !selectedConditions.includes(product.condition)) {
           return false;
         }
+        if (product.askingPrice > maxPrice) return false;
+        if (!matchesSize(product.size, selectedSizes)) return false;
         if (
           search &&
           !`${product.title} ${product.description} ${product.brand ?? ""} ${product.category} ${product.sellerName}`
@@ -249,7 +286,7 @@ export function ProductsPage() {
         if (sort === "price-desc") return b.askingPrice - a.askingPrice;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [active, category, condition, groupMatches, maxPrice, query, selectedSizes, sort]);
+  }, [active, selectedCategories, selectedConditions, groupMatches, maxPrice, query, selectedSizes, sort]);
 
   const pageSize = 9;
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
@@ -262,11 +299,13 @@ export function ProductsPage() {
       return;
     }
     const prev = prevFiltersRef.current;
+    const categories = selectedCategories.join(",");
+    const conditions = selectedConditions.join(",");
     const sizes = selectedSizes.join(",");
     const groups = selectedGroups.join(",");
     const filtersChanged =
-      prev.category !== category ||
-      prev.condition !== condition ||
+      prev.categories !== categories ||
+      prev.conditions !== conditions ||
       prev.maxPrice !== maxPrice ||
       prev.query !== query ||
       prev.sizes !== sizes ||
@@ -276,8 +315,8 @@ export function ProductsPage() {
     if (!filtersChanged) return;
 
     prevFiltersRef.current = {
-      category,
-      condition,
+      categories,
+      conditions,
       maxPrice,
       query,
       sizes,
@@ -299,7 +338,7 @@ export function ProductsPage() {
       },
       { replace: true },
     );
-  }, [category, condition, maxPrice, query, selectedSizes, selectedGroups, sort]);
+  }, [selectedCategories, selectedConditions, maxPrice, query, selectedSizes, selectedGroups, sort]);
 
   useEffect(() => {
     if (!filtersOpen) {
@@ -350,8 +389,8 @@ export function ProductsPage() {
   }, [filtersOpen]);
 
   const reset = () => {
-    setCategory("all");
-    setCondition("All");
+    setSelectedCategories([]);
+    setSelectedConditions([]);
     setSort("newest");
     setSelectedSizes([]);
     setSelectedGroups([]);
@@ -366,9 +405,29 @@ export function ProductsPage() {
     setSearchParams(new URLSearchParams(), { replace: true });
   };
 
+  const toggleCategory = (key: FilterKey) => {
+    if (key === "all") {
+      setSelectedCategories([]);
+      return;
+    }
+    setSelectedCategories((previous) =>
+      previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key],
+    );
+  };
+
+  const toggleCondition = (value: Condition | "All") => {
+    if (value === "All") {
+      setSelectedConditions([]);
+      return;
+    }
+    setSelectedConditions((previous) =>
+      previous.includes(value) ? previous.filter((item) => item !== value) : [...previous, value],
+    );
+  };
+
   const toggleSize = (size: string) =>
     setSelectedSizes((previous) =>
-      previous.includes(size) ? [] : [size],
+      previous.includes(size) ? previous.filter((item) => item !== size) : [...previous, size],
     );
 
   const toggleGroup = (group: string) =>
@@ -377,8 +436,8 @@ export function ProductsPage() {
     );
 
   const activeFilterCount =
-    (category !== "all" ? 1 : 0) +
-    (condition !== "All" ? 1 : 0) +
+    selectedCategories.length +
+    selectedConditions.length +
     selectedGroups.length +
     selectedSizes.length +
     (maxPrice < highestPrice ? 1 : 0) +
@@ -444,8 +503,12 @@ export function ProductsPage() {
                         <label key={option.key} className="shop-check">
                           <input
                             type="checkbox"
-                            checked={category === option.key}
-                            onChange={() => setCategory(option.key)}
+                            checked={
+                              option.key === "all"
+                                ? selectedCategories.length === 0
+                                : selectedCategories.includes(option.key)
+                            }
+                            onChange={() => toggleCategory(option.key)}
                           />
                           <span>{option.label}</span>
                           {option.key !== "all" && counts.get(option.key as string) ? (
@@ -513,10 +576,12 @@ export function ProductsPage() {
                         <label key={option.value} className="shop-check">
                           <input
                             type="checkbox"
-                            checked={condition === option.value}
-                            onChange={() =>
-                              setCondition(condition === option.value ? "All" : option.value)
+                            checked={
+                              option.value === "All"
+                                ? selectedConditions.length === 0
+                                : selectedConditions.includes(option.value)
                             }
+                            onChange={() => toggleCondition(option.value)}
                           />
                           <span>{option.label}</span>
                         </label>

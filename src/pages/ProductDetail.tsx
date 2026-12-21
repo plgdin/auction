@@ -25,6 +25,7 @@ import { productMeta } from "../lib/seo-meta";
 import { useStore } from "../lib/store";
 import { toast } from "../lib/toast";
 import { animateCartAdded } from "../lib/cartAnimation";
+import { ESTIMATED_DELIVERY_DAYS } from "../lib/delivery";
 
 export function ProductDetailPage() {
   const route = useRoute();
@@ -307,9 +308,9 @@ export function ProductDetailPage() {
             <div className="product-delivery">
               <Truck size={18} />
               <div>
-                <strong>Doorstep delivery across India</strong>
+                <strong>Doorstep delivery in {ESTIMATED_DELIVERY_DAYS}</strong>
                 <p>
-                  Arranged by lelam after checkout · Delivered from {product.location}. Enter your PIN at checkout to confirm.
+                  Arranged by lelam across India · Delivered from {product.location}. Enter your PIN at checkout to confirm.
                 </p>
               </div>
             </div>

@@ -1,6 +1,7 @@
 import { ArrowRight, LockKeyhole, Minus, Plus, ShoppingBag, Trash2, Truck } from "lucide-react";
 import { Link, navigate } from "../components/Link";
 import { formatMoney } from "../lib/format";
+import { ESTIMATED_DELIVERY_DAYS } from "../lib/delivery";
 import { useStore } from "../lib/store";
 import { BUYER_PLATFORM_FEE_PAISE, platformFeeGst } from "../lib/sellerMath";
 import { toast } from "../lib/toast";
@@ -116,7 +117,7 @@ export function CartPage() {
             <div className="cart-note">
               <Truck size={16} />
               <span>
-                Doorstep delivery is available across India. Enter a valid six-digit PIN code at checkout.
+                Doorstep delivery across India in {ESTIMATED_DELIVERY_DAYS}. Enter a valid six-digit PIN code at checkout.
               </span>
             </div>
           </div>

@@ -17,7 +17,7 @@ import { useRoute } from "../lib/router";
 import { useStore } from "../lib/store";
 import { BUYER_PLATFORM_FEE_PAISE, platformFeeGst } from "../lib/sellerMath";
 import { toast } from "../lib/toast";
-import { isValidIndianPincode } from "../lib/delivery";
+import { ESTIMATED_DELIVERY_DAYS, isValidIndianPincode } from "../lib/delivery";
 import { supabase } from "../lib/supabase";
 import { payWithRazorpay } from "../lib/payments";
 
@@ -468,7 +468,7 @@ export function CheckoutPage() {
                   <ShieldCheck size={13} /> Secure checkout
                 </span>
                 <span>
-                  <Truck size={13} /> Delivery across India
+                  <Truck size={13} /> Delivery in {ESTIMATED_DELIVERY_DAYS}
                 </span>
               </div>
             </div>
