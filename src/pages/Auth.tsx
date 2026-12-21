@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, LockKeyhole, Mail, ShieldCheck, Store } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, LockKeyhole, Mail, ShieldCheck, Store } from "lucide-react";
 import { Link, navigate } from "../components/Link";
 import { Field } from "../components/Ui";
 import { useStore } from "../lib/store";
@@ -14,6 +14,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
     nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/account";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [name, setName] = useState("");
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const acceptedPoliciesRef = useRef(false);
@@ -180,16 +181,25 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
               label="Password"
               hint={mode === "register" ? "At least 8 characters." : undefined}
             >
-              <div className="auth-input-wrap">
+              <div className="auth-input-wrap has-toggle">
                 <LockKeyhole size={16} />
                 <input
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   required
                   autoComplete={mode === "login" ? "current-password" : "new-password"}
                   placeholder="••••••••"
                 />
+                <button
+                  type="button"
+                  className="auth-password-toggle"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
             </Field>
 

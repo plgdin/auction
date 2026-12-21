@@ -288,7 +288,7 @@ export function ProductsPage() {
       });
   }, [active, selectedCategories, selectedConditions, groupMatches, maxPrice, query, selectedSizes, sort]);
 
-  const pageSize = 9;
+  const pageSize = 12;
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(Math.max(1, page), pageCount);
   const pageProducts = visible.slice((safePage - 1) * pageSize, safePage * pageSize);
